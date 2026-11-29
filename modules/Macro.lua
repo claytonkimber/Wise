@@ -289,23 +289,98 @@ function Wise:GetMacroSaveProblem(macroText)
 	return string.format('line %d: "%s" is not a WoW macro option.', p.line, p.option)
 end
 
--- Cuts macro text down to the whole lines that fit the client's limit. Returns
--- the fitted text plus the list of dropped lines (nil when nothing was cut).
--- Never cuts inside a line, so the client never sees half an option. Once a
--- line does not fit, every later line is dropped too: running line 6 without
--- line 5 would change what the macro does.
+-- Before dropping a line, squeeze out characters that change nothing on a
+-- secure button: trailing spaces, then a bare "#showtooltip" (Wise draws the
+-- button's icon and tooltip itself, from actionData, not from this text). A
+-- compiled step a few characters over the limit then keeps its last line;
+-- that last line is usually the heal the button exists for (Rejuvenation,
+-- 2026-11-29).
+local function CompactMacroText(text)
+	text = text:gsub("[ \t]+\n", "\n"):gsub("[ \t]+$", "")
+	if string.len(text) > MACRO_TEXT_LIMIT then
+		local lines = {}
+		for line in text:gmatch("[^\n]+") do
+			if not line:match("^#showtooltip%s*$") then
+				lines[#lines + 1] = line
+			end
+		end
+		text = table.concat(lines, "\n")
+	end
+	return text
+end
+
+-- Commands whose ";" options are tried left to right, first match wins. Cutting
+-- trailing options only removes fallbacks, so the options kept behave exactly
+-- as before. /run and friends are absent: ";" there is Lua.
+local CLAUSE_COMMANDS = {
+	["/cast"] = true,
+	["/use"] = true,
+	["/castsequence"] = true,
+	["/castrandom"] = true,
+	["/userandom"] = true,
+}
+
+-- The longest run of whole ";" options from the start of the line that fits in
+-- room, plus the options left out. nil when not even the first option fits.
+local function FitLineClauses(line, room)
+	local cmd, rest = line:match("^(/%a+)%s+(.*)$")
+	if not cmd or not CLAUSE_COMMANDS[cmd:lower()] or not rest:find(";", 1, true) then
+		return nil
+	end
+	local best, bestEnd
+	local pos = 1
+	while true do
+		local semi = rest:find(";", pos, true)
+		if not semi then
+			break
+		end
+		local candidate = cmd .. " " .. (rest:sub(1, semi - 1):gsub("%s+$", ""))
+		if string.len(candidate) > room then
+			break
+		end
+		best, bestEnd = candidate, semi
+		pos = semi + 1
+	end
+	if not best then
+		return nil
+	end
+	return best, cmd .. " " .. (rest:sub(bestEnd + 1):gsub("^%s+", ""))
+end
+
+-- Cuts macro text down to what fits the client's limit. Returns the fitted text
+-- plus the list of dropped lines (nil when nothing was cut). Never cuts inside a
+-- ";" option, so the client never sees half an option. Once a line does not
+-- fit, every later line is dropped too: running line 6 without line 5 would
+-- change what the macro does.
 function Wise:FitMacroText(text)
 	if type(text) ~= "string" or string.len(text) <= MACRO_TEXT_LIMIT then
 		return text, nil
 	end
+	text = CompactMacroText(text)
+	if string.len(text) <= MACRO_TEXT_LIMIT then
+		return text, nil
+	end
 	local kept, dropped, size = {}, {}, 0
 	for line in text:gmatch("[^\n]+") do
-		local add = (#kept == 0) and string.len(line) or (string.len(line) + 1)
+		local sep = (#kept == 0) and 0 or 1
+		local add = string.len(line) + sep
 		if #dropped == 0 and size + add <= MACRO_TEXT_LIMIT then
 			kept[#kept + 1] = line
 			size = size + add
 		else
-			dropped[#dropped + 1] = line
+			-- The first line that does not fit may keep its leading options
+			-- (Lifebloom on focus, 2026-11-29); everything after it still goes.
+			local part, rest
+			if #dropped == 0 then
+				part, rest = FitLineClauses(line, MACRO_TEXT_LIMIT - size - sep)
+			end
+			if part then
+				kept[#kept + 1] = part
+				size = size + string.len(part) + sep
+				dropped[#dropped + 1] = rest
+			else
+				dropped[#dropped + 1] = line
+			end
 		end
 	end
 	return table.concat(kept, "\n"), dropped
