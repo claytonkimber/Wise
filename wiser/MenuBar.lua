@@ -34,6 +34,27 @@ local DEFAULT_PANELS = {
 	"character",
 }
 
+-- WoW Forever's micro menu also has the Spellbook and the Legacy panel (its
+-- account-progress track); retail's has neither as a separate button.
+local FOREVER_PANELS = {
+	"spellbook",
+	"legacy",
+}
+
+local function DefaultPanels()
+	if not Wise.IS_FOREVER then
+		return DEFAULT_PANELS
+	end
+	local panels = {}
+	for _, panel in ipairs(DEFAULT_PANELS) do
+		panels[#panels + 1] = panel
+	end
+	for _, panel in ipairs(FOREVER_PANELS) do
+		panels[#panels + 1] = panel
+	end
+	return panels
+end
+
 local function NewPanelAction(panel)
 	return {
 		type = "uipanel",
@@ -56,7 +77,7 @@ function Wise:SeedMenuBar(group)
 	group.seededDefaults = seeded
 
 	local pending = {}
-	for _, panel in ipairs(DEFAULT_PANELS) do
+	for _, panel in ipairs(DefaultPanels()) do
 		if not seeded[panel] then
 			pending[#pending + 1] = panel
 		end

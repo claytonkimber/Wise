@@ -2784,7 +2784,7 @@ local function RenderCanvas()
 					drop:SetScript("OnClick", function(self)
 						local cursorType, id = GetCursorInfo()
 						if cursorType then
-							local actionData = Wise:CursorToActionData(cursorType, id)
+							local actionData = Wise:CursorToActionData(GetCursorInfo())
 							if actionData then
 								CellSetSingle(dropRow, dropCol, actionData)
 								ClearCursor()
@@ -2798,7 +2798,7 @@ local function RenderCanvas()
 					drop:SetScript("OnReceiveDrag", function(self)
 						local cursorType, id = GetCursorInfo()
 						if cursorType then
-							local actionData = Wise:CursorToActionData(cursorType, id)
+							local actionData = Wise:CursorToActionData(GetCursorInfo())
 							if actionData then
 								CellSetSingle(dropRow, dropCol, actionData)
 								ClearCursor()
@@ -3199,7 +3199,7 @@ RenderNodesCanvas = function()
 	canvas:SetScript("OnReceiveDrag", function()
 		local cursorType, id = GetCursorInfo()
 		if cursorType then
-			local actionData = Wise:CursorToActionData(cursorType, id)
+			local actionData = Wise:CursorToActionData(GetCursorInfo())
 			if actionData then
 				local newNode = {
 					id = GetNextNodeId(),
@@ -4195,25 +4195,38 @@ end
 -- ═══════════════════════════════════════════════════════════════
 -- Cursor -> Action Data helper
 -- ═══════════════════════════════════════════════════════════════
-function Wise:CursorToActionData(cursorType, id)
+-- Pass every GetCursorInfo() return: Wise:CursorToActionData(GetCursorInfo()).
+-- For a spell the second value is the spellbook POSITION and the fourth is the
+-- spell (modules/DragAndDrop.lua, Wise:SpellIDFromCursor).
+function Wise:CursorToActionData(cursorType, id, subType, param4)
 	local C_Spell = C_Spell
 	-- Route every cursor type through BuildActionRecord so configurator drops
 	-- get the same metadata as outer-panel drops (visibilityEnable, category,
 	-- addedByClass, addedBySpec, talentRequirements). Without this, configurator
 	-- drag/drop produces bare records that ignore the spec/class filter.
 	if cursorType == "spell" then
-		local spellInfo = C_Spell and C_Spell.GetSpellInfo and C_Spell.GetSpellInfo(id)
+		local spellID = Wise:SpellIDFromCursor(id, subType, param4)
+		if not spellID then
+			return nil
+		end
+		local spellInfo = C_Spell and C_Spell.GetSpellInfo and C_Spell.GetSpellInfo(spellID)
 		local extra = {
 			name = spellInfo and spellInfo.name or "",
 			icon = spellInfo and spellInfo.iconID or nil,
+			rank = Wise.CastRefs and Wise.CastRefs.GetRankPin(spellID) or nil,
 		}
-		return Wise:BuildActionRecord("spell", id, nil, extra)
+		return Wise:BuildActionRecord("spell", spellID, nil, extra)
 	elseif cursorType == "item" then
-		return Wise:BuildActionRecord("item", id, nil, nil)
+		return Wise:BuildActionRecord(Wise:CursorItemActionType(id), id, nil, nil)
 	elseif cursorType == "macro" then
 		return Wise:BuildActionRecord("macro", id, nil, nil)
 	elseif cursorType == "mount" then
 		return Wise:BuildActionRecord("mount", id, nil, nil)
+	elseif cursorType == "battlepet" then
+		return Wise:BuildActionRecord("battlepet", id, nil, nil)
+	elseif cursorType == "equipmentset" then
+		local setName = Wise:EquipmentSetNameFromCursor(id)
+		return setName and Wise:BuildActionRecord("equipmentset", setName, nil, nil) or nil
 	end
 	return nil
 end

@@ -92,15 +92,74 @@ function Wise:CreateBugReportWindow()
 	f.Subtext:SetPoint("TOP", f.GenerateBtn, "BOTTOM", 0, -5)
 	f.Subtext:SetText("(Copies a link to your clipboard to paste in browser)")
 
+	-- Shown only while Lua errors are hidden (Wise:GetBugReportErrorHint).
+	-- Clicking turns the client's error display on.
+	f.ErrorHint = CreateFrame("Button", nil, f)
+	f.ErrorHint:SetPoint("BOTTOMLEFT", f.GenerateBtn, "TOPLEFT", -150, 4)
+	f.ErrorHint:SetPoint("BOTTOMRIGHT", f.GenerateBtn, "TOPRIGHT", 150, 4)
+	f.ErrorHint:SetHeight(14)
+	f.ErrorHint.Text = f.ErrorHint:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	f.ErrorHint.Text:SetAllPoints()
+	f.ErrorHint:SetScript("OnClick", function(self)
+		local cvars = _G.C_CVar
+		if cvars and cvars.SetCVar then
+			cvars.SetCVar("scriptErrors", "1")
+		end
+		self:Hide()
+	end)
+	f.ErrorHint:Hide()
+
 	return f
+end
+
+-- Advice for a report whose Lua errors the player cannot see: the client's
+-- error display is off and no error catcher (BugGrabber/BugSack) is loaded.
+-- Error text is usually the most useful part of a report. Returns nil when
+-- errors are visible one way or the other.
+local ERROR_CATCHERS = { "!BugGrabber", "BugSack" }
+
+function Wise:GetBugReportErrorHint()
+	local cvars = _G.C_CVar
+	local shown = cvars and cvars.GetCVarBool and cvars.GetCVarBool("scriptErrors")
+	if shown then
+		return nil
+	end
+	local addons = _G.C_AddOns
+	if addons and addons.IsAddOnLoaded then
+		for _, name in ipairs(ERROR_CATCHERS) do
+			if addons.IsAddOnLoaded(name) then
+				return nil
+			end
+		end
+	end
+	return "|cffffaa00Lua error display is off.|r Click here to turn it on, then repeat the problem and paste the error above."
 end
 
 function Wise:ShowBugReportWindow()
 	local f = Wise:CreateBugReportWindow()
 	-- Reset Instructions
 	f.Instructions:SetText("Please describe the issue you are experiencing below:")
+	local hint = Wise:GetBugReportErrorHint()
+	f.ErrorHint.Text:SetText(hint or "")
+	f.ErrorHint:SetShown(hint ~= nil)
 	f:Show()
 	f.EditBox:SetFocus()
+end
+
+-- The "Environment" lines that say how far this client is from what Wise was
+-- tested on, and whether the reporter could see Lua errors.
+function Wise:GetBugReportClientLines()
+	local lines = {}
+	local Client = Wise.Client
+	local current, declared
+	if Client and Client.GetUndeclaredInterface then
+		current, declared = Client.GetUndeclaredInterface()
+	end
+	if current then
+		lines[#lines + 1] = ("Interface: %d (Wise tested up to %d)"):format(current, declared)
+	end
+	lines[#lines + 1] = "Lua errors visible: " .. (Wise:GetBugReportErrorHint() and "no" or "yes")
+	return lines
 end
 
 function Wise:CaptureRuntimeState()
@@ -237,6 +296,8 @@ function Wise:GenerateBugReportLink()
 		.. "\n"
 		.. "WoW: "
 		.. (info.wow_version or "?")
+		.. "\n"
+		.. table.concat(Wise:GetBugReportClientLines(), "\n")
 		.. "\n"
 		.. "Combat: "
 		.. tostring(runtime.system.combat)

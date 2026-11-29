@@ -54,6 +54,37 @@ function Wise:CreateOptionsFrame()
 	end)
 	Wise:AddTooltip(reloadBtn, "Reload the User Interface (/reload)")
 
+	-- Untested-client notice: shown only when Wise.toc does not list the running
+	-- client's interface number (Wise.Client.GetUndeclaredInterface).
+	local Client = Wise.Client
+	local current, declared
+	if Client and Client.GetUndeclaredInterface then
+		current, declared = Client.GetUndeclaredInterface()
+	end
+	if current then
+		local notice = CreateFrame("Button", nil, f)
+		notice:SetHeight(20)
+		notice:SetPoint("RIGHT", reloadBtn, "LEFT", -8, 0)
+		notice:SetFrameLevel(reloadBtn:GetFrameLevel())
+		local icon = notice:CreateTexture(nil, "ARTWORK")
+		icon:SetSize(16, 16)
+		icon:SetPoint("LEFT")
+		icon:SetTexture("Interface\\DialogFrame\\UI-Dialog-Icon-AlertNew")
+		local label = notice:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+		label:SetPoint("LEFT", icon, "RIGHT", 4, 0)
+		label:SetText("|cffffaa00Untested WoW version|r")
+		notice:SetWidth(20 + label:GetStringWidth())
+		Wise:AddTooltip(
+			notice,
+			("This copy of Wise was tested up to WoW %s, and you are running %s.\n\n"):format(
+				Client.FormatInterface(declared),
+				Client.FormatInterface(current)
+			)
+				.. "Most features keep working across patches. If something misbehaves, check for a Wise update first. Bug reports record both versions."
+		)
+		f.UntestedClientNotice = notice
+	end
+
 	local maximized = true
 	maxBtn:SetScript("OnClick", function()
 		maximized = not maximized
@@ -164,7 +195,14 @@ function Wise:CreateOptionsFrame()
 	f.Middle.AddSlotBtn:SetSize(280, 24)
 	f.Middle.AddSlotBtn:SetText("Add New Slot")
 	f.Middle.AddSlotBtn:SetPoint("TOP", f.Middle, "TOP", 0, -20)
-	Wise:AddTooltip(f.Middle.AddSlotBtn, "Add a new action slot to the selected interface.")
+	Wise:AddTooltip(
+		f.Middle.AddSlotBtn,
+		"Add a new action slot to the selected interface.\n\n"
+			.. "|cffffd100Drag and drop:|r drop a spell, item, toy, mount, pet, macro or equipment set here "
+			.. "(from the spellbook, your bags or the collections) to add it as a new slot.\n\n"
+			.. "A spellbook flyout, such as Teleports or Hero's Path, adds one slot per spell you know. "
+			.. "Hold |cffffd100ALT|r while dropping it to include the ones you haven't learned yet."
+	)
 
 	-- Filter Buttons (Anchored to Top Edge of Middle Column)
 	f.Middle.FilterButtons = {}

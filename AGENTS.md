@@ -801,11 +801,27 @@ They do not.
 *(This is the section `core/Compat121.lua` cross-references by name. Keep it in sync.)*
 
 The `.toc` ships one build for every supported interface version
-(`120000..120100`), so every 12.1-only call needs a guard. `core/Compat121.lua`
+(`120000..120105`, plus Forever's `16001`), so every 12.1-only call needs a
+guard. `core/Compat121.lua`
 is the single place those guards live — **detection and thin wrappers only; no
 behaviour is switched on merely because a capability exists.** Callers opt in.
 One place to read to answer "what does Wise do differently on 12.1?", and one
 place to delete when 12.0.x support is dropped.
+
+- **Add each live patch's interface number to `Wise.toc` when it ships.** A
+  client whose number is not listed marks Wise "out of date" and loads it only
+  if the player allows out-of-date addons. 120105 (12.1.5) was missing until
+  2026-11-29, weeks after that patch went live.
+- **`Wise.Client.GetUndeclaredInterface()` drives the "Untested WoW version"
+  notice** (options title bar) and the bug report's Interface line. It compares
+  `C_AddOns.GetAddOnInterfaceVersion("Wise")` with the client's number. How that
+  API picks among several listed numbers is **undocumented** (not measured as of
+  2026-11-29; the `tests.xml` "Untested WoW Version" entry records what it
+  returns). So it only trusts a match from the same family (leading version
+  digits) and otherwise reports nothing: a wrong guess hides the notice, never
+  shows a false one. Blizzard's own AddOns list decides "out of date" from
+  `GetAddOnInfo`'s `reason == "INTERFACE_VERSION"` instead, which cannot tell a
+  running addon whether it was loaded out of date.
 
 - **Probe the capability, not the template name.** `CreateFrame` with an unknown
   template does **not** throw — it silently returns an ordinary `Frame`
@@ -915,6 +931,66 @@ it can be read from SavedVariables after a `/reload`.
   functions**: `C_GameRules.GetForeverExperiencePreset` reads as present under the
   retail sim. That is why `IS_FOREVER` keys on the interface range first and never
   on API presence alone.
+- **Forever casting rules live in `core/CastRefs.lua`** (added 2026-11-29; read
+  from Forever's UI source and the generated API docs, not yet measured
+  in-client):
+  - **Spell ranks.** The spellbook lists every rank, and casting by name fires
+    the top one. A spell added at a lower rank is pinned with `action.rank` (its
+    subtext, e.g. "Rank 3") and cast as `Name(Rank 3)`. **The pin is taken when
+    the action is added and never inferred later.** A stored ID that has since
+    become a lower rank (the player trained a new rank) must keep casting the
+    top rank. The spell picker skips `C_SpellBook.IsSpellBookItemLowRank`
+    items, so picked spells are never pinned. Only a lower rank dragged from the
+    book gets a pin. Subtexts are localized, so a pin is any subtext containing
+    a digit, not the word "Rank".
+  - **Druid mounts.** Classic rules forbid mounting in a shapeshift form, so a
+    Druid's mount button becomes `/cancelform [form,<slot conditions>]` plus the
+    summon line. Skipped when the two lines would pass 255 characters: the cut
+    would drop the summon line. Druid only, because `[form]` is also true in
+    Shadowform, where mounting works. Retail is untouched; whether retail
+    cancels forms on its own was not checked.
+- **Forever has panels retail lacks.** The micro menu has Spellbook and Legacy
+  buttons and no Achievements. Legacy is `LegacyMicroButton`, or
+  `ToggleLegacySystemUI()` from the load-on-demand `Blizzard_LegacySystem`. The
+  `legacy` uipanel and the Menu Bar's Forever-only defaults
+  (`FOREVER_PANELS`, `wiser/MenuBar.lua`) cover it. An audit flagged other
+  retail panels (`mythicplus`, `garrison`, `omnium_folio`, the `PVEFrame`
+  finder panels, `specialization`'s TabSystem call) as likely inert on Forever.
+  They are still offered until someone checks them in-client.
+- **A dragged toy becomes a `toy` action only on retail.** Another addon had a
+  Forever bug where dragged items were filed as toys, so Forever keeps the plain
+  `item` path until a dragged toy is checked there. Toy detection must require
+  `PlayerHasToy(id) == true`, never "the toy API returned data"
+  (`Wise:CursorItemActionType`).
+
+### Drag and Drop Sources (`modules/DragAndDrop.lua`)
+
+- **`GetCursorInfo()` for a spell is `("spell", bookSlot, bookType, spellID)`.
+  The second value is the spellbook POSITION.** The Slot Configurator read it as
+  the spell ID until 2026-11-29, so a dragged spell became whatever spell had
+  that ID. Use `Wise:SpellIDFromCursor`, and pass every return:
+  `Wise:CursorToActionData(GetCursorInfo())`.
+- **An equipment set may arrive as a set ID or as its name.** Which one depends
+  on the client and is not measured. `Wise:EquipmentSetNameFromCursor` accepts
+  both, and Wise stores the name (`/equipset <name>`).
+- **"Add New Slot" accepts drops** (`Wise:OnDragReceiveNewSlot`). A spellbook
+  flyout makes one new slot per spell; dropped on an existing slot, its spells
+  join that slot as actions. ALT includes unlearned spells
+  (`Wise:GetFlyoutSpells`). The next index comes from
+  `Wise:GetNextNewSlotIndex`, shared with the button's click path so
+  CooldownWiser's decimal slots stay consistent. A cursor type nothing handles
+  creates no slot (`AddAction` makes the slot only when called).
+
+### Talent-Granted Spells (`core/TalentSpells.lua`)
+
+- **The spellbook omits some talent-granted actives**, Hammer of Light for one.
+  `Wise.TalentSpells.GetActiveSpells()` walks the active trait config instead and
+  keeps active (non-passive) spells the player has. The cache is dropped on
+  talent, spec, loadout and spell events. The spell picker appends these
+  entries, and `ResolveMacroTarget` falls back to `FindByName` when a `/cast`
+  name lookup fails. This replaced a hardcoded Hammer of Light entry; do not
+  re-add per-spell special cases. Real trait data is unverified in-client as of
+  2026-11-29 (tests use stubs).
 
 ### Custom Conditionals: the Three-Table Rule
 

@@ -96,6 +96,57 @@ function Client.IsCombatTraitConfigType(configType)
 	return configType == types.Combat or (types.CamelotCombat ~= nil and configType == types.CamelotCombat)
 end
 
+-- "12.1.5" for 120105, "1.60.1" for 16001: the version a player recognises.
+function Client.FormatInterface(interface)
+	interface = tonumber(interface)
+	if not interface or interface <= 0 then
+		return "?"
+	end
+	local major = math.floor(interface / 10000)
+	local minor = math.floor(interface / 100) % 100
+	return ("%d.%d.%d"):format(major, minor, interface % 100)
+end
+
+-- The client's interface number, when Wise.toc does not list it.
+--
+-- When the client moves to an interface number Wise.toc does not list, the
+-- AddOns list calls Wise "out of date" and loads it only if the player allows
+-- out-of-date addons. Most of Wise keeps working across patches, but an
+-- untested client is the first suspect when something breaks, so the options
+-- window says so and the bug report records both numbers.
+--
+-- C_AddOns.GetAddOnInterfaceVersion gives the number the client matched in
+-- Wise.toc. How it picks among several listed numbers is not documented, so the
+-- comparison only trusts a match from the same client family (the leading
+-- version: 12 for retail 12.x, 1 for Forever 1.60). A match from another family
+-- means "can't tell", never "untested", so a wrong guess hides the notice
+-- rather than showing a false one.
+--
+-- Returns clientInterface, declaredInterface; nil when Wise lists this client
+-- or the answer is unknown. Reads everything at call time so tests can stub it.
+function Client.GetUndeclaredInterface()
+	local addons = _G.C_AddOns
+	local getDeclared = type(addons) == "table" and addons.GetAddOnInterfaceVersion
+	local getBuild = _G.GetBuildInfo
+	if type(getDeclared) ~= "function" or type(getBuild) ~= "function" then
+		return nil
+	end
+	local okDeclared, declared = pcall(getDeclared, addonName)
+	local okBuild, _, _, _, current = pcall(getBuild)
+	declared = okDeclared and tonumber(declared) or nil
+	current = okBuild and tonumber(current) or nil
+	if not declared or not current or declared <= 0 or current <= 0 then
+		return nil
+	end
+	if math.floor(declared / 10000) ~= math.floor(current / 10000) then
+		return nil
+	end
+	if declared >= current then
+		return nil
+	end
+	return current, declared
+end
+
 -- ─── /wise client ────────────────────────────────────────────────────
 -- Phase 0 of docs/forever-port-plan.md: everything the port inferred from
 -- Blizzard's source but could not prove without a running client. Read-only

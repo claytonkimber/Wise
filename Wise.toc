@@ -1,4 +1,4 @@
-## Interface: 120000, 120001, 120005, 120007, 120100, 16001
+## Interface: 120000, 120001, 120005, 120007, 120100, 120105, 16001
 ## Title: Wise
 ## Notes: A flexible action bar rework with smart features and account wide settings.
 ## Author: Wise
@@ -38,6 +38,8 @@ modules\Debug.lua
 # Client flavour detection (retail vs WoW Forever). First, so every later file
 # can read Wise.IS_FOREVER at load. See docs/forever-port-plan.md.
 core\Client.lua
+core\TalentSpells.lua
+core\CastRefs.lua
 Wise.lua
 
 # Blizzard-UI suppression (extracted from Wise.lua). These install hooks and

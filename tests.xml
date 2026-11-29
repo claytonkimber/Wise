@@ -527,6 +527,42 @@
         </KeyValues>
     </Frame>
 
+    <Frame name="WiseDebugTest_DropNewSlotAndFlyouts" inherits="WiseDebugTestsData">
+        <KeyValues>
+            <KeyValue key="testName" value="Drag and Drop: Add New Slot, Flyouts, Toys, Configurator" type="string"/>
+            <KeyValue key="instructions" value="Added 2026-11-29. Retail.\n1. Open /wise, pick an interface, hover Add New Slot: the tooltip explains dragging, flyouts and ALT.\n2. Drag a spell from the spellbook onto Add New Slot: a new slot appears holding that spell, and it is selected.\n3. Drag a toy from the Toy Box onto Add New Slot. Hover the new slot: it is a toy (no bag count), and it stays visible in a dynamic interface.\n4. Drag a spellbook flyout (Mage Teleports/Portals or a Hero&apos;s Path flyout) onto Add New Slot: one new slot per spell you know. Undo, then drop it again holding ALT: the unlearned ones are added too.\n5. Drag the flyout onto an existing EMPTY slot instead: that one slot gets every spell as its actions.\n6. Drag an equipment set (Character pane, Equipment Manager) and a battle pet onto Add New Slot: each becomes a slot that works when pressed.\n7. Slot Configurator: drag a spell onto a canvas cell. The node is THAT spell (it used to read the spellbook position as a spell ID and show a different spell). Drag a battle pet and an equipment set onto the canvas: each becomes a node.\n8. Pick something up, then run the action: it prints the cursor and how Wise would file it.\n9. BugGrabber shows no Wise errors throughout." type="string"/>
+            <KeyValue key="action" value="local t, id, a, b = GetCursorInfo(); print(&apos;cursor:&apos;, t, id, a, b); if t == &apos;item&apos; then print(&apos;files as:&apos;, Wise:CursorItemActionType(id)) elseif t == &apos;flyout&apos; then local known, skipped = Wise:GetFlyoutSpells(id, false); print(&apos;flyout spells known:&apos;, #known, &apos;unlearned:&apos;, skipped) elseif t == &apos;equipmentset&apos; then print(&apos;set name:&apos;, Wise:EquipmentSetNameFromCursor(id)) elseif t == &apos;spell&apos; then print(&apos;spell:&apos;, Wise:SpellIDFromCursor(id, a, b)) end" type="string"/>
+            <KeyValue key="clearAction" value="" type="string"/>
+        </KeyValues>
+    </Frame>
+
+    <Frame name="WiseDebugTest_UntestedClientAndBugReport" inherits="WiseDebugTestsData">
+        <KeyValues>
+            <KeyValue key="testName" value="Untested WoW Version Notice and Bug Report Error Hint" type="string"/>
+            <KeyValue key="instructions" value="Added 2026-11-29. Wise.toc now lists 120105 (12.1.5).\n1. Run the action FIRST and note what it prints: GetAddOnInterfaceVersion&apos;s choice among several listed numbers is undocumented, and this records it (expect 120105 on retail 12.1.5, 16001 on Forever).\n2. On a client Wise.toc lists (retail 12.1.5, Forever 1.60.1): /wise shows NO &quot;Untested WoW version&quot; notice in the title bar.\n3. On a newer client (next PTR, or after a patch before a Wise update): the notice appears left of Reload UI, and its tooltip names both versions.\n4. /console scriptErrors 0, disable BugGrabber/BugSack, then /wise bugreport: an orange line above the button says Lua error display is off. Click it: it disappears, and /dump GetCVar(&apos;scriptErrors&apos;) prints 1.\n5. Press the file-a-bug button: the report&apos;s Environment section has a &quot;Lua errors visible&quot; line (and an Interface line only on an untested client).\n6. With BugGrabber loaded, the orange line never appears." type="string"/>
+            <KeyValue key="action" value="print(&apos;client interface:&apos;, select(4, GetBuildInfo()), &apos;matched in Wise.toc:&apos;, C_AddOns.GetAddOnInterfaceVersion(&apos;Wise&apos;)); print(&apos;undeclared:&apos;, Wise.Client.GetUndeclaredInterface()); print(&apos;error hint:&apos;, Wise:GetBugReportErrorHint() ~= nil)" type="string"/>
+            <KeyValue key="clearAction" value="" type="string"/>
+        </KeyValues>
+    </Frame>
+
+    <Frame name="WiseDebugTest_TalentGrantedSpells" inherits="WiseDebugTestsData">
+        <KeyValues>
+            <KeyValue key="testName" value="Talent-Granted Abilities in the Picker and Macros" type="string"/>
+            <KeyValue key="instructions" value="Added 2026-11-29. Retail first; repeat on Forever.\n1. Run the action: it lists the active abilities your current talents grant. The list should match your talent choices (only active, non-passive spells you have).\n2. Paladin with the Templar hero tree: Hammer of Light is in the list and in the spell picker (In-Spec and All), although the spellbook omits it. It used to be a hardcoded special case.\n3. Pick a talent-granted active the spellbook does not list, then write a custom macro /cast &lt;its name&gt;: the slot shows its icon, not a question mark.\n4. Change a talent, or switch spec or loadout: run the action again; the list follows within a second, with no reload.\n5. Forever (talent configs are CamelotCombat): run the action; abilities from your chosen talents appear." type="string"/>
+            <KeyValue key="action" value="local list = Wise.TalentSpells.GetActiveSpells(); print(&apos;talent-granted actives:&apos;, #list); for _, s in ipairs(list) do print(&apos; &apos;, s.spellID, s.name) end" type="string"/>
+            <KeyValue key="clearAction" value="" type="string"/>
+        </KeyValues>
+    </Frame>
+
+    <Frame name="WiseDebugTest_ForeverCastingAndPanels" inherits="WiseDebugTestsData">
+        <KeyValues>
+            <KeyValue key="testName" value="WoW Forever: Druid Mounts, Spell Ranks, Legacy Panel" type="string"/>
+            <KeyValue key="instructions" value="Added 2026-11-29. WoW Forever client only (WowB.exe).\n1. Run the action: IS_FOREVER is true and it prints the cancel line a Druid mount button would add.\n2. Druid: put a mount on a Wise slot. In Cat, Bear or Travel form, press it: you leave the form and the mount is summoned in one press. In caster form it just mounts.\n3. Give the mount slot a condition (e.g. [nocombat]): in combat neither the form nor the mount changes.\n4. Another class: the mount slot mounts as before (no form handling).\n5. /console ShowAllSpellRanks 1 and open the spellbook. Drag a LOWER rank of a ranked spell (e.g. Wrath Rank 2) onto Add New Slot: pressing it casts that rank (check the combat log or mana cost). The spell picker offers only the top rank.\n6. Add a spell from the picker, then train its next rank: the slot casts the new top rank without being edited.\n7. Spell picker &gt; UI panels: Legacy is listed. Press it: the Legacy panel opens (it stays shut if your Legacy level is 0). The Menu Bar interface gained Spellbook and Legacy slots after one reload. Delete one, reload: it stays gone." type="string"/>
+            <KeyValue key="action" value="print(&apos;IS_FOREVER:&apos;, Wise.IS_FOREVER, &apos;druid mount cancel line:&apos;, Wise.CastRefs.MountFormCancelLine(&apos;&apos;)); local info = C_Spell.GetSpellInfo(&apos;Wrath&apos;); if info then print(&apos;Wrath&apos;, info.spellID, &apos;rank pin:&apos;, Wise.CastRefs.GetRankPin(info.spellID)) end" type="string"/>
+            <KeyValue key="clearAction" value="" type="string"/>
+        </KeyValues>
+    </Frame>
+
     <Frame name="WiseDebugTest_ConfiguratorGraphOnlySlot" inherits="WiseDebugTestsData">
         <KeyValues>
             <KeyValue key="testName" value="Slot Configurator: Nodes Survive a Slot With No Compiled Steps" type="string"/>

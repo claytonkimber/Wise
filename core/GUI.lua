@@ -2223,6 +2223,11 @@ function Wise:GetSecureAttributes(actionData, conditions, barIndex)
 				castName = castableName .. "(" .. subtext .. ")"
 			end
 		end
+		-- WoW Forever: a spell added at a lower rank stays on that rank instead
+		-- of the top rank a bare name casts (core/CastRefs.lua).
+		if actionData.rank and Wise.CastRefs then
+			castName = Wise.CastRefs.WithRank(castName, actionData.rank)
+		end
 		if hasCond then
 			secureType = "macro"
 			secureAttr = "macrotext"
@@ -2352,6 +2357,18 @@ function Wise:GetSecureAttributes(actionData, conditions, barIndex)
 					secureValue = "/use " .. (mountName or "")
 				end
 			end
+			-- WoW Forever: a Druid cannot mount from a shapeshift form, so leave
+			-- it first (core/CastRefs.lua).
+			if Wise.CastRefs then
+				local info = spellID and C_Spell.GetSpellInfo(spellID)
+				secureType, secureAttr, secureValue = Wise.CastRefs.WithMountFormCancel(
+					secureType,
+					secureAttr,
+					secureValue,
+					hasCond and conditions or nil,
+					(info and info.name) or mountName
+				)
+			end
 		end
 	elseif aType == "battlepet" then
 		secureValue = "/summonpet " .. (aValue or "")
@@ -2452,6 +2469,7 @@ function Wise:GetSecureAttributes(actionData, conditions, barIndex)
 			shop = "StoreMicroButton",
 			professions = "ProfessionMicroButton",
 			housing = "HousingMicroButton",
+			legacy = "LegacyMicroButton", -- WoW Forever only
 		}
 
 		local btnName = microButtons[aValue]
@@ -2513,6 +2531,7 @@ function Wise:GetSecureAttributes(actionData, conditions, barIndex)
 				map_minimap = "if Minimap then if Minimap:IsShown() then Minimap:Hide() else Minimap:Show() end end",
 				garrison = "if ExpansionLandingPageMinimapButton then ExpansionLandingPageMinimapButton.Click(ExpansionLandingPageMinimapButton) elseif GarrisonLandingPageMinimapButton then GarrisonLandingPageMinimapButton.Click(GarrisonLandingPageMinimapButton) end",
 				omnium_folio = "if ToggleExpansionLandingPage then ToggleExpansionLandingPage() end",
+				legacy = "C_AddOns.LoadAddOn('Blizzard_LegacySystem');if ToggleLegacySystemUI then ToggleLegacySystemUI() end",
 			}
 			if scripts[aValue] then
 				secureValue = "/run " .. scripts[aValue]

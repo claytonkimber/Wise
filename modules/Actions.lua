@@ -1244,6 +1244,9 @@ function Wise:BuildActionRecord(actionType, actionValue, category, extraData)
 		if extraData.conditions then
 			newAction.conditions = extraData.conditions
 		end
+		if extraData.rank then
+			newAction.rank = extraData.rank
+		end
 	end
 
 	return newAction
@@ -1251,6 +1254,37 @@ end
 
 -- Add an action to a specific slot (and state index)
 -- If slot is nil, find next available
+-- The slot index "Add New Slot" fills next. A CooldownWiser interface inserts a
+-- decimal slot after the selected slot (or the last integer slot): selected 2
+-- gives 2.1, then 2.2. Its integer slots are imported cooldowns. Any other
+-- interface appends after its highest slot.
+function Wise:GetNextNewSlotIndex(group)
+	if group.propertyType == "CooldownWiser" then
+		local baseSlot = Wise.selectedSlot
+		if not baseSlot or not group.actions[baseSlot] then
+			baseSlot = 0
+			for k in pairs(group.actions) do
+				if type(k) == "number" and k == math.floor(k) and k > baseSlot then
+					baseSlot = k
+				end
+			end
+		end
+		local baseInt = math.floor(baseSlot)
+		local decimal = 1
+		while group.actions[baseInt + decimal * 0.1] do
+			decimal = decimal + 1
+		end
+		return baseInt + decimal * 0.1
+	end
+	local nextSlot = 0
+	for k in pairs(group.actions) do
+		if type(k) == "number" and k > nextSlot then
+			nextSlot = k
+		end
+	end
+	return nextSlot + 1
+end
+
 function Wise:AddAction(groupName, slotIndex, actionType, actionValue, category, extraData, insertIndex)
 	local group = WiseDB.groups[groupName]
 	if not group then
@@ -1504,6 +1538,16 @@ local function ResolveMacroTarget(result)
 	local sInfo = C_Spell.GetSpellInfo(result)
 	if sInfo then
 		return "spell", sInfo.spellID, sInfo.iconID
+	end
+
+	-- A name that fails the lookup above may still be a talent-granted spell the
+	-- spellbook omits (e.g. a hero-talent active): resolve it from the talent tree.
+	local talentSpellID = Wise.TalentSpells and Wise.TalentSpells.FindByName(result)
+	if talentSpellID then
+		sInfo = C_Spell.GetSpellInfo(talentSpellID)
+		if sInfo then
+			return "spell", sInfo.spellID, sInfo.iconID
+		end
 	end
 
 	-- Try Item
@@ -1983,6 +2027,7 @@ function Wise:GetActionName(actionType, value, extraData)
 			questlog = "Quest Log",
 			professions = "Professions",
 			housing = "Housing",
+			legacy = "Legacy",
 			bag_backpack = "Toggle Backpack",
 			bag_1 = "Toggle Bag 1",
 			bag_2 = "Toggle Bag 2",
@@ -2189,6 +2234,7 @@ function Wise:GetActionIcon(actionType, value, extraData)
 			questlog = "Interface\\Icons\\INV_Misc_Book_07",
 			professions = "Interface\\Icons\\Trade_Engineering",
 			housing = "Interface\\Icons\\Garrison_Building_Storehouse",
+			legacy = "Interface\\Icons\\INV_Misc_Book_11",
 			bag_backpack = "Interface\\Icons\\INV_Misc_Bag_08",
 			bag_1 = "Interface\\Icons\\INV_Misc_Bag_10_Blue",
 			bag_2 = "Interface\\Icons\\INV_Misc_Bag_10_Green",
@@ -3703,7 +3749,12 @@ function Wise:GetSpell(filter)
 				for j = 1, count do
 					local index = offset + j
 					local spellType, spellId = C_SpellBook.GetSpellBookItemType(index, Enum.SpellBookSpellBank.Player)
-					if spellType == Enum.SpellBookItemType.Spell then
+					-- WoW Forever's spellbook lists every rank of a spell. Offer the
+					-- top rank only: it is cast by name, so it keeps up as ranks are
+					-- trained. A lower rank is pinned by dragging it from the book.
+					local isLowRank = C_SpellBook.IsSpellBookItemLowRank
+						and C_SpellBook.IsSpellBookItemLowRank(index, Enum.SpellBookSpellBank.Player)
+					if spellType == Enum.SpellBookItemType.Spell and isLowRank ~= true then
 						if not IsSpellPassive(spellId) then
 							-- Resolve spell overrides for display (e.g. Maul -> Raze)
 							local displayId = Wise:GetOverrideSpellID(spellId) or spellId
@@ -3773,29 +3824,34 @@ function Wise:GetSpell(filter)
 		end
 	end
 
-	-- Class-specific hidden/replacement spells
-	local _, playerClass = UnitClass("player")
-	local classSpells = {
-		PALADIN = {
-			427453, -- Hammer of Light
-		},
-	}
-
-	if classSpells[playerClass] and (Wise.PickerSpellFilter == "In-Spec" or Wise.PickerSpellFilter == "All") then
-		for _, spellName in ipairs(classSpells[playerClass]) do
-			if not seen[spellName] then
-				local info = C_Spell.GetSpellInfo(spellName)
-				if info then
-					if not filter or string.find(string.lower(info.name), filter, 1, true) then
-						table.insert(spells, {
-							type = "spell",
-							value = info.spellID,
-							name = info.name,
-							icon = info.iconID,
-							category = "class",
-						})
-						seen[spellName] = true
-					end
+	-- Talent-granted actives the spellbook omits (e.g. Hammer of Light, hero-talent
+	-- buttons), read from the selected talents by core/TalentSpells.lua. Like the
+	-- class spells above they belong to the current spec, so they show under
+	-- "In-Spec" and "All" with the "class" category. This replaced a hardcoded
+	-- Hammer of Light entry: the enumerator covers it for every class and spec.
+	if Wise.TalentSpells and (Wise.PickerSpellFilter == "In-Spec" or Wise.PickerSpellFilter == "All") then
+		local seenIDs = {}
+		for _, s in ipairs(spells) do
+			seenIDs[s.value] = true
+		end
+		for _, t in ipairs(Wise.TalentSpells.GetActiveSpells()) do
+			local name = t.name
+			if not seen[name] and not seenIDs[t.spellID] then
+				local description = C_Spell.GetSpellDescription(t.spellID) or ""
+				if
+					not filter
+					or string.find(string.lower(name), filter, 1, true)
+					or string.find(string.lower(description), filter, 1, true)
+				then
+					table.insert(spells, {
+						type = "spell",
+						value = t.spellID,
+						name = name,
+						icon = t.icon,
+						category = "class",
+					})
+					seen[name] = true
+					seenIDs[t.spellID] = true
 				end
 			end
 		end
@@ -4166,6 +4222,10 @@ function Wise:GetUIpanel(filter)
 		-- Omnium Folio
 		{ name = "Omnium Folio", val = "omnium_folio", icon = "Interface\\Icons\\INV_Misc_Book_17" },
 	}
+	if Wise.IS_FOREVER then
+		-- WoW Forever's account-progress panel (Blizzard_LegacySystem).
+		table.insert(panels, 4, { name = "Legacy", val = "legacy", icon = "Interface\\Icons\\INV_Misc_Book_11" })
+	end
 	for _, p in ipairs(panels) do
 		if not filter or string.find(string.lower(p.name), filter, 1, true) then
 			table.insert(items, { type = "uipanel", value = p.val, name = p.name, icon = p.icon })
@@ -5054,42 +5114,24 @@ function Wise:RefreshActionsView(container)
 		if not groupName or not WiseDB.groups[groupName] then
 			addSlotBtn:Disable()
 			addSlotBtn:SetScript("OnClick", nil)
+			addSlotBtn:SetScript("OnReceiveDrag", nil)
 		else
 			addSlotBtn:Enable()
+			-- Dropping a spell, item, toy, mount, pet, macro, equipment set or
+			-- spellbook flyout here makes it a new slot (modules/DragAndDrop.lua).
+			addSlotBtn:SetScript("OnReceiveDrag", function()
+				Wise:OnDragReceiveNewSlot(groupName)
+			end)
 			addSlotBtn:SetScript("OnClick", function()
+				if GetCursorInfo() then
+					Wise:OnDragReceiveNewSlot(groupName)
+					return
+				end
 				-- 1. Determine next slot index
 				local group = WiseDB.groups[groupName]
 				Wise:MigrateGroupToActions(group)
 
-				local nextSlot
-				if group.propertyType == "CooldownWiser" then
-					-- CooldownWiser: insert decimal slot after the selected slot (or last slot)
-					-- e.g., selected slot 2 → insert 2.1 (between slot 2 and 3)
-					local baseSlot = Wise.selectedSlot
-					if not baseSlot or not group.actions[baseSlot] then
-						-- No selection: use last integer slot
-						baseSlot = 0
-						for k in pairs(group.actions) do
-							if type(k) == "number" and k == math.floor(k) and k > baseSlot then
-								baseSlot = k
-							end
-						end
-					end
-					local baseInt = math.floor(baseSlot)
-					local decimal = 1
-					while group.actions[baseInt + decimal * 0.1] do
-						decimal = decimal + 1
-					end
-					nextSlot = baseInt + decimal * 0.1
-				else
-					nextSlot = 0
-					for k in pairs(group.actions) do
-						if type(k) == "number" and k > nextSlot then
-							nextSlot = k
-						end
-					end
-					nextSlot = nextSlot + 1
-				end
+				local nextSlot = Wise:GetNextNewSlotIndex(group)
 
 				-- 2. Create the empty slot immediately
 				if not group.actions[nextSlot] then
