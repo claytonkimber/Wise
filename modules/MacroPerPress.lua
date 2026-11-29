@@ -1,7 +1,9 @@
 -- modules/MacroPerPress.lua
--- Experimental (2026-11-29, branch experiment/per-press-macros): fit macros
--- longer than WoW's 255-character macrotext cap by choosing, on each press,
--- which lines go into the macrotext. Off unless /wise perpress picks a mode.
+-- Experimental (2026-11-29): fit macros longer than WoW's 255-character
+-- macrotext cap by choosing, on each press, which lines go into the macrotext.
+-- Off unless /wise perpress picks a mode. In line mode a red X on the button
+-- shows when a press made now would leave something out (PerPress.Evaluate),
+-- and /wise perpress test builds an interface to try it on.
 --
 -- Why per press: since 11.0 a secure button runs only 255 characters of
 -- macrotext, and a macro button may not /click another button that runs a
@@ -295,9 +297,30 @@ local function Fit(text)
 	return text:sub(1, LIMIT)
 end
 
+-- The insecure copy of line mode's data for PerPress.Evaluate. Gates carry the
+-- " true; false" suffix BLOCK adds, and rests[j][k] is variant k without its
+-- command, ready for SecureCmdOptionParse.
+local function BuildModel(lines, gates)
+	local model = { lines = lines, gates = {}, variants = {}, rests = {} }
+	for j, line in ipairs(lines) do
+		model.gates[j] = (gates[j] ~= "") and (gates[j] .. " true; false") or ""
+		local variants = PerPress.LineVariants(line)
+		model.variants[j] = variants
+		if #variants > 1 then
+			local rests = {}
+			for k, v in ipairs(variants) do
+				rests[k] = v:match("^/%S+%s*(.*)$") or ""
+			end
+			model.rests[j] = rests
+		end
+	end
+	return model
+end
+
 -- Attributes for one macro text, or nil when per-press handling is off or not
 -- needed (the text already fits). tag names the source: "s" for a slot's own
 -- macrotext, the state index for a multi-state slot's isa_macrotext_N.
+-- Line mode also returns the model PerPress.Evaluate reads.
 function PerPress.BuildAttributes(text, tag, mode)
 	mode = mode or PerPress.GetMode()
 	if mode == "off" or type(text) ~= "string" then
@@ -329,8 +352,187 @@ function PerPress.BuildAttributes(text, tag, mode)
 			end
 			attrs["isa_pp_g_" .. tag .. "_" .. j] = gates[j]
 		end
+		return attrs, BuildModel(lines, gates)
 	end
 	return attrs
+end
+
+-- ============================================================================
+-- Line-mode check for the UI (insecure)
+-- ============================================================================
+-- BLOCK picks each press's lines inside the secure PreClick and cannot report
+-- what it left out. Evaluate runs the same selection in normal Lua with the same
+-- SecureCmdOptionParse, so the button can show a red X whenever line mode would
+-- leave out something that applies right now. The two copies must agree;
+-- tests/per_press_macros.lua checks Evaluate's text against the secure BLOCK's.
+
+-- What a line casts or uses, for chat: the command, [..] groups and reset=
+-- dropped ("Wild Growth", "Lifebloom, NULL").
+local function Describe(text)
+	local s = (text or ""):gsub("^%s*/%S*%s*", ""):gsub("%b[]", ""):gsub("reset=%S+%s*", "")
+	return Trim(s)
+end
+
+-- Returns, for a press made now: the text line mode would send (only when
+-- wantText is true, to keep the polled path allocation-free), then, when it
+-- leaves out something that applies now, the line number and what is left
+-- out. Two cases count:
+--   * a line whose gate is true cannot fit at all (BLOCK stops there), or
+--   * a line had to lose ";" options to fit, and the option that would match
+--     now is one of those lost.
+-- parse defaults to SecureCmdOptionParse; tests pass their own.
+function PerPress.Evaluate(model, parse, wantText)
+	parse = parse or SecureCmdOptionParse
+	local size = 0
+	local parts = wantText and {} or nil
+	local lostLine, lostWhat
+	for j = 1, #model.lines do
+		local gate = model.gates[j]
+		if gate == "" or parse(gate) == "true" then
+			local variants = model.variants[j]
+			local sep = (size > 0) and 1 or 0
+			local fitK
+			for k = #variants, 1, -1 do
+				if size + sep + #variants[k] <= LIMIT then
+					fitK = k
+					break
+				end
+			end
+			if not fitK then
+				if not lostLine then
+					lostLine, lostWhat = j, Describe(model.lines[j])
+				end
+				break
+			end
+			if fitK < #variants and not lostLine then
+				local rests = model.rests[j]
+				local full = parse(rests[#variants])
+				if full ~= nil and parse(rests[fitK]) == nil then
+					lostLine, lostWhat = j, Describe(full)
+				end
+			end
+			size = size + sep + #variants[fitK]
+			if parts then
+				parts[#parts + 1] = variants[fitK]
+			end
+		end
+	end
+	return parts and table.concat(parts, "\n"), lostLine, lostWhat
+end
+
+-- Buttons whose current source has a line-mode model, so the driver below has
+-- something to check.
+local tracked = {}
+PerPress.tracked = tracked
+
+local FAIL_MARK_TEXTURE = "Interface\\RaidFrame\\ReadyCheck-NotReady"
+local warnedLoss = {}
+
+local function SetFailMark(btn, shown)
+	if Wise.SetIconBadge then
+		Wise:SetIconBadge(btn, "ppFailMark", FAIL_MARK_TEXTURE, "TOPLEFT", shown)
+		local meta = Wise.buttonMeta and Wise.buttonMeta[btn]
+		Wise:SetIconBadge((meta and meta.visualClone) or btn.visualClone, "ppFailMark", FAIL_MARK_TEXTURE, "TOPLEFT", shown)
+	end
+end
+
+-- Shows or hides the red X on one button, and says in chat (once per distinct
+-- case) what line mode leaves out and where.
+function PerPress.UpdateIndicator(btn)
+	local models = btn._wisePerPress
+	local model
+	if models then
+		local meta = Wise.buttonMeta and Wise.buttonMeta[btn]
+		model = models.s or models[(meta and meta.activeState) or 1]
+	end
+	local lostLine, lostWhat
+	if model and PerPress.GetMode() == "line" then
+		local _
+		_, lostLine, lostWhat = PerPress.Evaluate(model)
+	end
+	SetFailMark(btn, lostLine ~= nil)
+	-- Only a change of case can need a chat line; skip the string work otherwise.
+	local changed = (btn._ppLostLine ~= lostLine) or (btn._ppLostWhat ~= lostWhat)
+	btn._ppLostLine, btn._ppLostWhat = lostLine, lostWhat
+	if lostLine and changed then
+		local parent = btn.GetParent and btn:GetParent()
+		local where = string.format('interface "%s", slot %s', tostring(parent and parent.groupName or "?"), tostring(btn.slot or "?"))
+		local key = where .. "\n" .. lostLine .. "\n" .. lostWhat
+		if not warnedLoss[key] then
+			warnedLoss[key] = true
+			print(
+				string.format(
+					'|cff00ccffWise|r: per-press line mode leaves "%s" out of this press (%s, line %d): it does not fit in %d characters.',
+					lostWhat,
+					where,
+					lostLine,
+					LIMIT
+				)
+			)
+		end
+	end
+	return lostLine, lostWhat
+end
+
+-- One gated driver for every tracked button (Rule 12 #4: [mod], mouseover and
+-- [flying] have no complete set of events). It runs only while some button is
+-- in line mode with per-press data, checks only visible buttons, and also
+-- answers modifier and target events at once.
+local driver = CreateFrame("Frame")
+driver:Hide()
+local POLL_SECONDS = 0.2
+local sincePoll = 0
+local function RefreshTracked()
+	if PerPress.GetMode() ~= "line" then
+		-- Mode changed without a rebuild reaching every button: clear and idle.
+		for btn in pairs(tracked) do
+			SetFailMark(btn, false)
+		end
+		driver:Hide()
+		return
+	end
+	for btn in pairs(tracked) do
+		if btn:IsVisible() then
+			PerPress.UpdateIndicator(btn)
+		end
+	end
+end
+PerPress.RefreshTracked = RefreshTracked
+driver:SetScript("OnUpdate", function(_, elapsed)
+	sincePoll = sincePoll + elapsed
+	if sincePoll >= POLL_SECONDS then
+		sincePoll = 0
+		RefreshTracked()
+	end
+end)
+local quickEvents = CreateFrame("Frame")
+for _, event in ipairs({
+	"MODIFIER_STATE_CHANGED",
+	"PLAYER_TARGET_CHANGED",
+	"PLAYER_FOCUS_CHANGED",
+	"UPDATE_MOUSEOVER_UNIT",
+}) do
+	pcall(quickEvents.RegisterEvent, quickEvents, event)
+end
+quickEvents:SetScript("OnEvent", function()
+	if driver:IsShown() then
+		RefreshTracked()
+	end
+end)
+
+local function UpdateDriver()
+	driver:SetShown(next(tracked) ~= nil)
+end
+
+-- Drops a button's per-press model and its red X. UpdateGroupDisplay calls
+-- this before rebuilding the button's action.
+function PerPress.Forget(btn)
+	if btn._wisePerPress or tracked[btn] then
+		btn._wisePerPress = nil
+		tracked[btn] = nil
+		SetFailMark(btn, false)
+		UpdateDriver()
+	end
 end
 
 -- Sets the attributes on a secure button out of combat and records the keys in
@@ -339,7 +541,7 @@ function Wise:ApplyPerPressAttributes(btn, text, tag)
 	if InCombatLockdown() then
 		return
 	end
-	local attrs = PerPress.BuildAttributes(text, tag)
+	local attrs, model = PerPress.BuildAttributes(text, tag)
 	if not attrs then
 		return
 	end
@@ -349,6 +551,132 @@ function Wise:ApplyPerPressAttributes(btn, text, tag)
 		keys[#keys + 1] = k
 	end
 	btn._wiseExtraAttrKeys = keys
+	if model then
+		btn._wisePerPress = btn._wisePerPress or {}
+		btn._wisePerPress[tag] = model
+		tracked[btn] = true
+		UpdateDriver()
+		PerPress.UpdateIndicator(btn)
+	end
+end
+
+-- ============================================================================
+-- Test interface (/wise perpress test)
+-- ============================================================================
+-- A visible one-button interface on F5 whose macro is 336 characters once
+-- "#showtooltip" goes. With per-press off, the fitted text keeps only the Shift
+-- and Ctrl lines, so a plain press does nothing and Alt does nothing. Line mode
+-- keeps only the lines the press can use: plain = Mark of the Wild on you,
+-- Shift = Rejuvenation, Ctrl = Regrowth, Alt = Wild Growth. Holding all three
+-- needs 297 characters, so line mode leaves Wild Growth out and the red X
+-- shows. Spells are Restoration Druid ones.
+PerPress.TEST_INTERFACE = "test"
+PerPress.TEST_KEY = "F5"
+PerPress.TEST_MACRO = table.concat({
+	"#showtooltip",
+	"/cast [@mouseover,help,nodead,mod:shift][@target,help,nodead,mod:shift][@player,mod:shift] Rejuvenation",
+	"/cast [@mouseover,help,nodead,mod:ctrl][@target,help,nodead,mod:ctrl][@player,mod:ctrl] Regrowth",
+	"/cast [@mouseover,help,nodead,mod:alt][@target,help,nodead,mod:alt][@player,mod:alt] Wild Growth",
+	"/cast [nomod,@player] Mark of the Wild",
+}, "\n")
+
+-- Owners of a key elsewhere in Wise, as "interface X" / "interface X, slot N".
+local function KeyOwners(key, except)
+	local owners = {}
+	for gName, g in pairs(WiseDB.groups or {}) do
+		if gName ~= except then
+			if g.binding == key then
+				owners[#owners + 1] = string.format('interface "%s"', gName)
+			end
+			for slot, list in pairs(g.actions or {}) do
+				if type(list) == "table" and list.keybind == key then
+					owners[#owners + 1] = string.format('interface "%s", slot %s', gName, tostring(slot))
+				end
+			end
+		end
+	end
+	return owners
+end
+
+-- Creates (or resets) the test interface. Refuses to touch an interface named
+-- "test" that it did not make. Returns true when the interface is ready.
+function PerPress.CreateTestInterface()
+	local name, key = PerPress.TEST_INTERFACE, PerPress.TEST_KEY
+	if InCombatLockdown() then
+		print("|cff00ccffWise|r: make the per-press test interface out of combat.")
+		return false
+	end
+	local existing = WiseDB.groups and WiseDB.groups[name]
+	if existing and not existing.perPressTest then
+		print(
+			string.format(
+				'|cff00ccffWise|r: you already have an interface named "%s"; rename or delete it, then run /wise perpress test again.',
+				name
+			)
+		)
+		return false
+	end
+	local owners = KeyOwners(key, name)
+	if #owners > 0 then
+		print(
+			string.format(
+				"|cff00ccffWise|r: %s is also bound on %s. Unbind it there, or the two will fight over the key.",
+				key,
+				table.concat(owners, "; ")
+			)
+		)
+	end
+
+	if not existing then
+		Wise:CreateGroup(name, "button")
+	end
+	local g = WiseDB.groups[name]
+	g.perPressTest = true
+	g.type = "button"
+	g.dynamic = false
+	g.binding = key
+	g.interaction = "toggle"
+	g.keybindSettings = { trigger = "press", nested = false }
+	g.visibilitySettings = {
+		baseVisibility = "ALWAYS_VISIBLE",
+		held = false,
+		hideOnUse = false,
+		toggleOnPress = false,
+		customShow = "",
+		customHide = "",
+	}
+	if not existing then
+		g.anchor = { point = "CENTER", relativePoint = "CENTER", x = 0, y = -150 }
+	end
+	g.actions = {
+		{
+			{
+				type = "misc",
+				value = "custom_macro",
+				macroText = PerPress.TEST_MACRO,
+				name = "Per-press test",
+				category = "global",
+				conditions = "",
+			},
+		},
+	}
+	g.buttons = nil
+	g.migratedToActions = true
+
+	Wise:UpdateGroupDisplay(name)
+	Wise:UpdateBindings()
+	if Wise.UpdateOptionsUI then
+		Wise:UpdateOptionsUI()
+	end
+	print(
+		string.format(
+			'|cff00ccffWise|r: interface "%s" is on %s (per-press mode: %s). Plain press = Mark of the Wild on you, Shift = Rejuvenation, Ctrl = Regrowth, Alt = Wild Growth. A red X means line mode is leaving something out.',
+			name,
+			key,
+			PerPress.GetMode()
+		)
+	)
+	return true
 end
 
 -- Restricted-environment block (no "function" keyword). Expects locals

@@ -2980,6 +2980,11 @@ SlashCmdList["WISE"] = function(msg)
 		-- Experimental: choose each press's macrotext for macros over 255
 		-- characters (modules/MacroPerPress.lua). off | mod | line
 		local mode = (arg or ""):lower()
+		if mode == "test" and Wise.PerPress and Wise.PerPress.CreateTestInterface then
+			-- Builds the "test" interface on F5 (MacroPerPress.lua).
+			Wise.PerPress.CreateTestInterface()
+			return
+		end
 		if Wise.PerPress and Wise.PerPress.MODES[mode] then
 			if InCombatLockdown() then
 				print("|cff00ccff[Wise]|r Per-press macros: change this out of combat.")
@@ -2993,7 +2998,7 @@ SlashCmdList["WISE"] = function(msg)
 		print(
 			"|cff00ccff[Wise]|r Per-press macros: "
 				.. (Wise.PerPress and Wise.PerPress.GetMode() or "unavailable")
-				.. " (/wise perpress off | mod | line)"
+				.. " (/wise perpress off | mod | line | test)"
 		)
 		return
 	end

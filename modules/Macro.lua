@@ -256,15 +256,86 @@ function Wise:FindMacroOptionProblems(macroText)
 	return problems
 end
 
+-- The per-press mode that decides how long a macro may be
+-- (modules/MacroPerPress.lua): "off", "mod" or "line".
+local function PerPressMode()
+	return (Wise.PerPress and Wise.PerPress.GetMode()) or "off"
+end
+
+-- Mod mode's combinations (PerPress.COMBOS keys) in the order a problem is
+-- reported, with their names for the editor.
+local MOD_COMBO_ORDER = { "n", "s", "c", "a", "cs", "as", "ac", "acs" }
+local MOD_COMBO_NAMES = {
+	n = "no modifier",
+	s = "Shift",
+	c = "Ctrl",
+	a = "Alt",
+	cs = "Ctrl+Shift",
+	as = "Alt+Shift",
+	ac = "Alt+Ctrl",
+	acs = "Alt+Ctrl+Shift",
+}
+
+-- Length and editor line number of a macro's longest line that WoW runs.
+-- "#" lines are skipped: the client does not send them, and per-press line
+-- mode leaves them out. Returns 0, nil for a macro with no such line.
+function Wise:GetLongestMacroLine(text)
+	local longest, at, n = 0, nil, 0
+	for line in ((text or "") .. "\n"):gmatch("([^\n]*)\n") do
+		n = n + 1
+		local trimmed = line:gsub("%s+$", "")
+		if trimmed ~= "" and trimmed:sub(1, 1) ~= "#" and string.len(trimmed) > longest then
+			longest, at = string.len(trimmed), n
+		end
+	end
+	return longest, at
+end
+
 -- Why a macro body must not be saved, as one readable sentence, or nil when it
 -- is fine. Over-length and option problems both mean the client would not run
--- the macro as written.
-function Wise:GetMacroSaveProblem(macroText)
+-- the macro as written. In per-press line mode the whole macro may pass 255,
+-- because each press sends only the lines whose conditions apply; then only a
+-- single line over 255 is a problem. mode defaults to the current one.
+function Wise:GetMacroSaveProblem(macroText, mode)
 	if type(macroText) ~= "string" then
 		return nil
 	end
+	mode = mode or PerPressMode()
 	local len = string.len(macroText)
-	if len > MACRO_TEXT_LIMIT then
+	if mode == "line" then
+		local longest, at = Wise:GetLongestMacroLine(macroText)
+		if longest > MACRO_TEXT_LIMIT then
+			return string.format(
+				"line %d is %d/%d characters. Line mode sends whole lines, so each line must be %d or fewer.",
+				at,
+				longest,
+				MACRO_TEXT_LIMIT,
+				MACRO_TEXT_LIMIT
+			)
+		end
+	elseif mode == "mod" and len > MACRO_TEXT_LIMIT and Wise.PerPress then
+		-- Mod mode sends, per modifier combination, the lines that combination
+		-- can use; each of those texts must fit.
+		local PP = Wise.PerPress
+		local lines = PP.Lines(macroText)
+		for _, key in ipairs(MOD_COMBO_ORDER) do
+			local size, count = 0, 0
+			for _, line in ipairs(lines) do
+				if PP.LinePossible(line, PP.COMBOS[key]) then
+					size = size + string.len(line) + ((count > 0) and 1 or 0)
+					count = count + 1
+				end
+			end
+			if size > MACRO_TEXT_LIMIT then
+				return string.format(
+					"with %s the macro is %d/%d characters. Mod mode gives each modifier combination 255.",
+					MOD_COMBO_NAMES[key],
+					size,
+					MACRO_TEXT_LIMIT
+				)
+			end
+		end
+	elseif len > MACRO_TEXT_LIMIT then
 		return string.format(
 			"%d/%d characters. WoW only runs the first %d, so the end would be cut off.",
 			len,
@@ -390,34 +461,79 @@ end
 -- per session (per distinct text) what was left out, and keeps the last case in
 -- WiseDB.lastMacroTrim with a stack, so the code path that sent an over-long
 -- macro can be read back from SavedVariables after a /reload.
+-- Callers that know which interface, slot and state they are building say so
+-- here before GetSecureAttributes (UpdateGroupDisplay does), and pass nil
+-- after, so the chat line below can name where the macro is.
+function Wise:SetMacroFitContext(groupName, slot, state)
+	self._macroFitGroup, self._macroFitSlot, self._macroFitState = groupName, slot, state
+end
+
 local warnedTrim = {}
 function Wise:FitMacroTextForButton(text)
 	local fitted, dropped = Wise:FitMacroText(text)
-	if dropped and not warnedTrim[text] then
-		warnedTrim[text] = true
-		local names = {}
-		for _, line in ipairs(dropped) do
-			local what = line:gsub("^%s*[/#]%S*%s*", ""):gsub("%b[]", ""):match("^%s*(.-)%s*$")
-			if what and what ~= "" then
-				names[#names + 1] = what
-			end
+	if not dropped then
+		return fitted
+	end
+	local group, slot, state = Wise._macroFitGroup, Wise._macroFitSlot, Wise._macroFitState
+	local where
+	if group then
+		where = string.format('interface "%s", slot %s', group, tostring(slot or "?"))
+		if state then
+			where = where .. ", state " .. tostring(state)
 		end
+	end
+	-- Once per macro per place. A call that cannot say where stays quiet if the
+	-- same macro was already reported.
+	local key = where and (where .. "\n" .. text) or text
+	if warnedTrim[key] or (not where and warnedTrim[text]) then
+		return fitted
+	end
+	warnedTrim[key], warnedTrim[text] = true, true
+
+	local mode = PerPressMode()
+	-- Line mode replaces this fitted text on every press with the lines whose
+	-- conditions apply (MacroPerPress.lua), so nothing is left out up front.
+	-- Say where the long macro is and that it is checked per press, and record
+	-- no trim. A line over 255 is still cut, so that case falls through.
+	if mode == "line" and Wise:GetLongestMacroLine(text) <= MACRO_TEXT_LIMIT then
 		print(
 			string.format(
-				"|cff00ccffWise|r: a macro is %d characters, but WoW only runs %d. Left out: %s",
+				"|cff00ccffWise|r: the macro in %s is %d characters. Line mode checks its conditions on every press and sends only the lines that apply (each line up to %d).",
+				where or "a slot",
 				string.len(text),
-				MACRO_TEXT_LIMIT,
-				(#names > 0) and table.concat(names, ", ") or (#dropped .. " line(s)")
+				MACRO_TEXT_LIMIT
 			)
 		)
-		if WiseDB then
-			WiseDB.lastMacroTrim = {
-				length = string.len(text),
-				firstLine = text:match("^[^\n]*"),
-				dropped = dropped,
-				stack = debugstack and debugstack(2, 8, 0) or nil,
-			}
+		return fitted
+	end
+
+	local names = {}
+	for _, line in ipairs(dropped) do
+		local what = line:gsub("^%s*[/#]%S*%s*", ""):gsub("%b[]", ""):match("^%s*(.-)%s*$")
+		if what and what ~= "" then
+			names[#names + 1] = what
 		end
+	end
+	print(
+		string.format(
+			"|cff00ccffWise|r: the macro in %s is %d characters, but WoW only runs %d. Left out: %s%s",
+			where or "a slot",
+			string.len(text),
+			MACRO_TEXT_LIMIT,
+			(#names > 0) and table.concat(names, ", ") or (#dropped .. " line(s)"),
+			(mode ~= "off") and string.format(' (per-press "%s" mode picks the lines on each press)', mode) or ""
+		)
+	)
+	if WiseDB then
+		WiseDB.lastMacroTrim = {
+			length = string.len(text),
+			firstLine = text:match("^[^\n]*"),
+			dropped = dropped,
+			group = group,
+			slot = slot,
+			state = state,
+			stack = debugstack and debugstack(2, 8, 0) or nil,
+		}
 	end
 	return fitted
 end
@@ -525,7 +641,29 @@ function Wise:CreateMacroEditor(panel, action, y)
 	bodyLabel:SetText("Macro Command:")
 	table.insert(panel.controls, bodyLabel)
 
-	y = y - 20
+	-- How long the macro may be depends on the per-press mode, so say which
+	-- rule applies. The mode is read when the panel is built.
+	local mode = PerPressMode()
+	local modeHint = panel:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+	modeHint:SetPoint("TOPLEFT", 10, y - 16)
+	modeHint:SetWidth(225)
+	modeHint:SetJustifyH("LEFT")
+	if mode == "line" then
+		modeHint:SetText(
+			"Line mode: each line, conditions included, can be up to 255 characters. Wise checks the conditions on every press and sends only the lines that apply."
+		)
+	elseif mode == "mod" then
+		modeHint:SetText("Mod mode: each Shift/Ctrl/Alt combination gets its own 255 characters.")
+	else
+		modeHint:SetText("WoW runs at most 255 characters of a macro.")
+	end
+	table.insert(panel.controls, modeHint)
+	local hintHeight = math.ceil(modeHint:GetStringHeight() or 0)
+	if hintHeight <= 0 then
+		hintHeight = 12
+	end
+
+	y = y - 20 - hintHeight - 2
 
 	local scrollFrame = CreateFrame("ScrollFrame", nil, panel, "UIPanelScrollFrameTemplate")
 	scrollFrame:SetSize(200, 150)
@@ -583,7 +721,7 @@ function Wise:CreateMacroEditor(panel, action, y)
 	--    text until the problem is fixed.
 	local cmdWarning = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	cmdWarning:SetPoint("TOPLEFT", bg, "BOTTOMLEFT", 5, -2)
-	cmdWarning:SetPoint("RIGHT", bg, "RIGHT", -60, 0)
+	cmdWarning:SetPoint("RIGHT", charCount, "LEFT", -6, 0)
 	cmdWarning:SetJustifyH("LEFT")
 	cmdWarning:SetTextColor(1, 0.82, 0)
 	cmdWarning:SetText("")
@@ -607,22 +745,37 @@ function Wise:CreateMacroEditor(panel, action, y)
 				(#unknown == 1 and "Unrecognized command: " or "Unrecognized commands: ")
 					.. table.concat(unknown, ", ")
 			)
+		elseif PerPressMode() == "line" and string.len(text or "") > MACRO_TEXT_LIMIT then
+			-- Not a problem in line mode, but say the total and how it is sent.
+			cmdWarning:SetTextColor(0.5, 0.8, 1)
+			cmdWarning:SetText(string.len(text) .. " in all, sent line by line")
 		else
 			cmdWarning:SetText("")
 		end
 		return nil
 	end
 
-	-- Returns the blocking problem, if any (see UpdateCommandWarning).
+	-- Returns the blocking problem, if any (see UpdateCommandWarning). Line mode
+	-- counts the longest line, the thing that has to fit; other modes count the
+	-- whole macro.
 	local function UpdateCharCount(text)
+		local m = PerPressMode()
 		local count = string.len(text or "")
-		charCount:SetText(count .. "/" .. Wise.MACRO_TEXT_LIMIT)
-		if count > Wise.MACRO_TEXT_LIMIT then
+		if m == "line" then
+			count = Wise:GetLongestMacroLine(text)
+			charCount:SetText("longest line " .. count .. "/" .. MACRO_TEXT_LIMIT)
+		else
+			charCount:SetText(count .. "/" .. MACRO_TEXT_LIMIT)
+		end
+		local problem = UpdateCommandWarning(text)
+		-- Mod mode may pass 255 in all; red only when the save check refuses it.
+		local over = count > MACRO_TEXT_LIMIT and (m ~= "mod" or problem ~= nil)
+		if over then
 			charCount:SetTextColor(1, 0, 0, 1) -- Red
 		else
 			charCount:SetTextColor(1, 1, 1, 1) -- White
 		end
-		return UpdateCommandWarning(text)
+		return problem
 	end
 
 	-- Helper: Strip colors for saving

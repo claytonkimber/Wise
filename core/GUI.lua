@@ -442,6 +442,12 @@ function Wise:DeleteGroup(name)
 		if f.visualDisplay then
 			f.visualDisplay:Hide()
 		end
+		-- Stop the per-press red-X check from watching this interface's buttons.
+		if Wise.PerPress and Wise.PerPress.Forget and f.buttons then
+			for _, b in ipairs(f.buttons) do
+				Wise.PerPress.Forget(b)
+			end
+		end
 		-- Unregister events/scripts to stop updates
 		f:SetScript("OnUpdate", nil)
 		if f.Anchor then
@@ -4366,8 +4372,10 @@ function Wise:UpdateGroupDisplay(name, instanceId, overrideOpts)
 		if actionData.visibilityOnlyConditions then
 			secureConditions = nil
 		end
+		Wise:SetMacroFitContext(name, actionInfo.slot, nil)
 		local secureType, secureAttr, secureValue =
 			Wise:GetSecureAttributes(actionData, secureConditions, actionInfo.slot)
+		Wise:SetMacroFitContext(nil)
 
 		-- Reset Attributes
 		btn:SetAttribute("type", nil)
@@ -4385,6 +4393,11 @@ function Wise:UpdateGroupDisplay(name, instanceId, overrideOpts)
 				btn:SetAttribute(k, nil)
 			end
 			btn._wiseExtraAttrKeys = nil
+		end
+		-- The per-press attributes just cleared had an insecure model and maybe
+		-- a red X (modules/MacroPerPress.lua); drop those with them.
+		if Wise.PerPress and Wise.PerPress.Forget then
+			Wise.PerPress.Forget(btn)
 		end
 
 		btn:SetAttribute("type", secureType)
@@ -4651,7 +4664,9 @@ function Wise:UpdateGroupDisplay(name, instanceId, overrideOpts)
 					-- bracket carrying a custom token to [actionbar:99] (always-false in the
 					-- secure context); custom conditionals are resolved insecurely for display.
 					local secureCond = SanitizeCustom(computedCond)
+					Wise:SetMacroFitContext(name, actionInfo.slot, sIdx)
 					local sType, sAttr, sValue = Wise:GetSecureAttributes(stateAction, computedCond, actionInfo.slot)
+					Wise:SetMacroFitContext(nil)
 					-- Only store string-safe values for secure snippets (clickbutton is a frame ref)
 					-- For spell type, build subtext-qualified name for /cast in RESOLVE_BLOCK
 					-- (e.g. "Whirling Surge(Skyriding)") so skyriding abilities resolve correctly.
@@ -6092,7 +6107,10 @@ function Wise:UpdateGroupDisplay(name, instanceId, overrideOpts)
 									and meta.states
 									and #meta.states > 1
 								if canSetAttrs and not snippetManagesAttrs then
+									local owner = btn:GetParent()
+									Wise:SetMacroFitContext(owner and owner.groupName, btn.slot, nil)
 									local sType, sAttr, sValue = Wise:GetSecureAttributes(state, state.conditions)
+									Wise:SetMacroFitContext(nil)
 									btn:SetAttribute("type", nil)
 									btn:SetAttribute("spell", nil)
 									btn:SetAttribute("item", nil)
@@ -8720,7 +8738,10 @@ function Wise:ResetSequences()
 						btn.actionValue = state.value
 						btn.actionData = state
 
+						local owner = btn:GetParent()
+						Wise:SetMacroFitContext(owner and owner.groupName, btn.slot, chosen)
 						local sType, sAttr, sValue = Wise:GetSecureAttributes(state, state.conditions)
+						Wise:SetMacroFitContext(nil)
 						btn:SetAttribute("type", nil)
 						btn:SetAttribute("spell", nil)
 						btn:SetAttribute("item", nil)
