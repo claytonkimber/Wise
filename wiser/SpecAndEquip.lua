@@ -127,6 +127,30 @@ end
 --
 -- Read live on every call. It runs only for visible buttons, and a cache would
 -- need clearing on every slot edit as well as on gear and talent events.
+
+-- Whether an equipment set is on as far as it can be, from the counts
+-- GetEquipmentSetInfo returns after isEquipped. isEquipped alone is false
+-- whenever one of the set's items cannot be found (sold, scrapped, replaced,
+-- banked): measured 2026-11-29 on Wisecraic, every set reported one such
+-- "lost" item, so no slot was ever active. Equipping a set moves every item it
+-- can find from the bags onto the character, so the set counts as on when none
+-- of its items is in the bags and at least one is worn. A set whose items are
+-- all lost cannot be judged and does not block the slot. Without the counts
+-- (another client), only isEquipped decides.
+local function IsSetWorn(isEquipped, numItems, numEquipped, numInBags, numLost)
+	if isEquipped then
+		return true
+	end
+	if type(numItems) ~= "number" or type(numEquipped) ~= "number" or type(numInBags) ~= "number" then
+		return false
+	end
+	if numInBags > 0 then
+		return false
+	end
+	return numEquipped > 0 or (type(numLost) == "number" and numLost >= numItems)
+end
+Wise.IsSpecEquipSetWorn = IsSetWorn
+
 function Wise:IsSpecEquipSlotActive(slotIndex)
 	local slots = WiseDB and WiseDB.specEquipSlots
 	local slot = slots and slots[tonumber(slotIndex)]
@@ -166,8 +190,8 @@ function Wise:IsSpecEquipSlotActive(slotIndex)
 		if not setID then
 			return false
 		end
-		local _, _, _, isEquipped = ES.GetEquipmentSetInfo(setID)
-		if not isEquipped then
+		local _, _, _, isEquipped, numItems, numEquipped, numInBags, numLost = ES.GetEquipmentSetInfo(setID)
+		if not IsSetWorn(isEquipped, numItems, numEquipped, numInBags, numLost) then
 			return false
 		end
 	end
@@ -199,12 +223,44 @@ local function RefreshSlotHighlights()
 		Wise:UpdateAllStates()
 	end
 end
-highlightFrame:SetScript("OnEvent", function()
+local function QueueHighlightRefresh()
 	if not highlightRefreshPending then
 		highlightRefreshPending = true
 		C_Timer.After(0, RefreshSlotHighlights)
 	end
-end)
+end
+highlightFrame:SetScript("OnEvent", QueueHighlightRefresh)
+
+-- Loads a saved talent loadout and records it as the selected one.
+-- C_ClassTalents.LoadConfig does NOT record the selection: Blizzard's talent
+-- frame calls UpdateLastSelectedSavedConfigID itself after loading
+-- (ClassTalentsFrameMixin:CheckUpdateLastSelectedConfigID, read from the 12.1.5
+-- UI source). Without the record, GetLastSelectedSavedConfigID keeps the
+-- loadout last picked in that frame, so IsSpecEquipSlotActive lit the wrong
+-- slot (or none) after a Wise switch, and the frame's loadout dropdown named
+-- the wrong loadout. Records for the spec in effect when called, so call it
+-- after any spec change has finished. Returns false when the load failed.
+function Wise:LoadSpecEquipLoadout(configID)
+	local CT = C_ClassTalents
+	if not (configID and CT and CT.LoadConfig) then
+		return false
+	end
+	local result = CT.LoadConfig(configID, true)
+	local LCR = Enum and Enum.LoadConfigResult
+	if LCR and result == LCR.Error then
+		return false
+	end
+	local S = C_SpecializationInfo
+	local current = S and S.GetSpecialization and S.GetSpecialization()
+	local specID = current and current ~= 0 and S.GetSpecializationInfo(current)
+	if specID and CT.UpdateLastSelectedSavedConfigID then
+		CT.UpdateLastSelectedSavedConfigID(specID, configID)
+	end
+	-- An already-applied loadout commits nothing, so no event would move the
+	-- highlight.
+	QueueHighlightRefresh()
+	return true
+end
 
 -- ============================================================================
 -- Execution: Switch spec/loadout and equip gear
@@ -270,13 +326,10 @@ function Wise:ExecuteSpecEquip(slotIndex)
 		tinsert(parts, specName or ("Spec " .. slot.specIndex))
 	else
 		-- 3) No spec change — apply talent loadout immediately
-		if slot.talentConfigID then
-			if C_ClassTalents and C_ClassTalents.LoadConfig then
-				C_ClassTalents.LoadConfig(slot.talentConfigID, true)
-				local configInfo = C_Traits and C_Traits.GetConfigInfo and C_Traits.GetConfigInfo(slot.talentConfigID)
-				if configInfo and configInfo.name then
-					tinsert(parts, configInfo.name)
-				end
+		if slot.talentConfigID and Wise:LoadSpecEquipLoadout(slot.talentConfigID) then
+			local configInfo = C_Traits and C_Traits.GetConfigInfo and C_Traits.GetConfigInfo(slot.talentConfigID)
+			if configInfo and configInfo.name then
+				tinsert(parts, configInfo.name)
 			end
 		end
 	end
@@ -313,8 +366,7 @@ specChangeFrame:SetScript("OnEvent", function(self, event)
 			print("|cff00ccff[Wise]|r |cffff0000Cannot apply talent loadout in combat.|r")
 			return
 		end
-		if C_ClassTalents and C_ClassTalents.LoadConfig then
-			C_ClassTalents.LoadConfig(configID, true)
+		if Wise:LoadSpecEquipLoadout(configID) then
 			local configInfo = C_Traits and C_Traits.GetConfigInfo and C_Traits.GetConfigInfo(configID)
 			local name = configInfo and configInfo.name or "loadout"
 			print("|cff00ccff[Wise]|r Applied talent loadout: " .. name)

@@ -795,6 +795,32 @@ They do not.
   stale, and `[available]` (`IsGroupAvailableNow`) falls back to it, so an
   interface the user emptied would still read as available.
 
+### Spec and Equipment Changer (`wiser/SpecAndEquip.lua`)
+
+- **`C_ClassTalents.LoadConfig` does not record which saved loadout is
+  selected.** Blizzard's talent frame records it itself after loading
+  (`ClassTalentsFrameMixin:CheckUpdateLastSelectedConfigID` calls
+  `C_ClassTalents.UpdateLastSelectedSavedConfigID(specID, configID)`; read from
+  the 12.1.5 UI source, 2026-11-29). An addon that calls `LoadConfig` directly
+  leaves `GetLastSelectedSavedConfigID` naming the loadout last picked in that
+  frame. Every load goes through `Wise:LoadSpecEquipLoadout`, which records it
+  for the spec in effect, so call it only after a spec change has finished.
+- **That record is the only way Wise knows the loadout.** The live config
+  (`GetActiveConfigID`) has its own ID that never equals a saved loadout's, so
+  `IsSpecEquipSlotActive` compares the slot with `GetLastSelectedSavedConfigID`.
+  Without the record, the first in-game try (2026-11-29) showed no usable
+  marker after a Wise switch.
+- **`GetEquipmentSetInfo`'s `isEquipped` is false whenever one item of the set
+  cannot be found** (sold, scrapped, replaced or banked). Measured 2026-11-29 on
+  Wisecraic: all six sets reported one "lost" item, so every slot read as
+  inactive. `IsSetWorn` uses the counts after `isEquipped` instead: on when
+  nothing from the set is in the bags and something is worn; a set whose items
+  are all lost does not block. Without the counts only `isEquipped` decides.
+- **The slot in effect gets a green tick** (`SetActiveTick`, `core/GUI.lua`)
+  as well as the faint square `activeHighlight`. The square alone was
+  mistaken for the gold hover glow. Only spec and spec-equip slots get the
+  tick.
+
 ### CooldownViewer Integration (`wiser/Cooldowns.lua`)
 
 - **`C_CooldownViewer` child frames do not reliably expose `cooldownID`** when the native Cooldown Manager viewer is hidden (`hideNativeInterface=true`) — as of 12.0.7, hidden children report `cooldownID=nil`. Detect "did this child actually yield a spell" by checking `child.cooldownID ~= nil`, never by the mere presence of a `GetSpellID` method (every frame has one).

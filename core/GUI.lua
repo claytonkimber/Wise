@@ -8094,6 +8094,41 @@ shapeshiftCacheFrame:RegisterEvent("PLAYER_SPECIALIZATION_CHANGED")
 shapeshiftCacheFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
 shapeshiftCacheFrame:SetScript("OnEvent", RebuildShapeshiftCache)
 
+-- A small badge in a corner of a button's icon, stored as b[key]: the green
+-- tick on the spec in effect, the red X of per-press line mode
+-- (modules/MacroPerPress.lua). Created on first use, since most buttons never
+-- need one. A stand-in button without an icon (tests) is skipped.
+function Wise:SetIconBadge(b, key, texture, point, shown)
+	if not b then
+		return
+	end
+	local badge = b[key]
+	if not badge then
+		if not shown or not b.icon or not b.CreateTexture then
+			return
+		end
+		badge = b:CreateTexture(nil, "OVERLAY", nil, 2)
+		badge:SetTexture(texture)
+		-- Nudged a little past the icon's corner (point is TOPLEFT or TOPRIGHT).
+		badge:SetPoint(point, b.icon, point, (point == "TOPLEFT") and -3 or 3, 3)
+		b[key] = badge
+	end
+	if shown then
+		local w = b.icon:GetWidth()
+		local size = math.max(10, ((w and w > 0) and w or 30) * 0.45)
+		badge:SetSize(size, size)
+	end
+	badge:SetShown(shown)
+end
+
+-- Spec and Spec and Equipment slots are a choice of which one is in effect, so
+-- the one in effect also gets a green tick. The faint square activeHighlight
+-- alone was easy to miss beside the gold hover glow.
+local ACTIVE_TICK_TEXTURE = "Interface\\RaidFrame\\ReadyCheck-Ready"
+local function SetActiveTick(b, shown)
+	Wise:SetIconBadge(b, "activeTick", ACTIVE_TICK_TEXTURE, "TOPRIGHT", shown)
+end
+
 function Wise:UpdateButtonState(btn)
 	if not btn then
 		return
@@ -8106,6 +8141,7 @@ function Wise:UpdateButtonState(btn)
 
 	local isActive = false
 	local isMissing = false
+	local isChoice = false -- spec / spec_equip: also marked with SetActiveTick
 	local actionType = meta.actionType
 	local actionValue = meta.actionValue
 	local spellID = meta.spellID
@@ -8174,12 +8210,14 @@ function Wise:UpdateButtonState(btn)
 		local specVal = actionValue:match("^spec_(%d+)$")
 		if specVal then
 			isActive = Wise:IsSpecActionActive(specVal)
+			isChoice = true
 		end
 		-- Spec and Equipment Changer slot: lit when its spec, loadout and gear
 		-- are all in effect (wiser/SpecAndEquip.lua, loaded after this file).
 		local seIdx = actionValue:match("^spec_equip_(%d+)$")
 		if seIdx and Wise.IsSpecEquipSlotActive then
 			isActive = Wise:IsSpecEquipSlotActive(seIdx)
+			isChoice = true
 		end
 		local amIdx = actionValue:match("^addon_magic_(%d+)")
 		if amIdx then
@@ -8200,6 +8238,7 @@ function Wise:UpdateButtonState(btn)
 	if btn.missingHighlight then
 		btn.missingHighlight:SetShown(isMissing)
 	end
+	SetActiveTick(btn, isChoice and isActive)
 
 	local visualClone = (meta and meta.visualClone) or btn.visualClone
 	if visualClone and visualClone.activeHighlight then
@@ -8208,6 +8247,7 @@ function Wise:UpdateButtonState(btn)
 	if visualClone and visualClone.missingHighlight then
 		visualClone.missingHighlight:SetShown(isMissing)
 	end
+	SetActiveTick(visualClone, isChoice and isActive)
 end
 
 function Wise:UpdateAllStates()
