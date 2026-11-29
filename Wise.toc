@@ -101,6 +101,7 @@ modules\editmode.lua
 modules\Actions.lua
 modules\Settings.lua
 modules\Macro.lua
+modules\MacroPerPress.lua
 modules\Options.lua
 modules\Properties.lua
 # Nesting. Rules first (the legality matrix backs IsNestingAllowed); the rest

@@ -1032,6 +1032,10 @@ function Wise:CreateGroupFrame(name, instanceId)
     ]]
 	)
 
+	-- Per-press macrotext (modules/MacroPerPress.lua, experimental): picks this
+	-- press's text from a source longer than 255 characters. Empty when absent.
+	local PP_BLOCK = (Wise.PerPress and Wise.PerPress.BLOCK) or ""
+
 	-- Inline condition resolver for secure restricted environment (no 'function' keyword allowed).
 	-- _rv_ref must be set before this block runs; it sets _rv_t, _rv_s, _rv_i, _rv_m.
 	local RESOLVE_BLOCK = [[
@@ -1041,6 +1045,14 @@ function Wise:CreateGroupFrame(name, instanceId)
             _rv_s = _rv_ref:GetAttribute("spell")
             _rv_i = _rv_ref:GetAttribute("item")
             _rv_m = _rv_ref:GetAttribute("macrotext")
+            if _rc <= 1 and _rv_t == "macro" then
+                local _pp_tag = "s"
+                local _pp_out = nil
+                ]] .. PP_BLOCK .. [[
+                if _pp_out then
+                    _rv_m = _pp_out
+                end
+            end
             if _rc > 1 then
                 local _conflict = _rv_ref:GetAttribute("isa_conflict") or "priority"
                 local _matches = newtable()
@@ -1079,6 +1091,14 @@ function Wise:CreateGroupFrame(name, instanceId)
                             local _ms = _rv_ref:GetAttribute("isa_spell_" .. _m)
                             local _mi = _rv_ref:GetAttribute("isa_item_" .. _m)
                             local _mm = _rv_ref:GetAttribute("isa_macrotext_" .. _m)
+                            if _mt == "macro" then
+                                local _pp_tag = _m
+                                local _pp_out = nil
+                                ]] .. PP_BLOCK .. [[
+                                if _pp_out then
+                                    _mm = _pp_out
+                                end
+                            end
                             local _mc = _rv_ref:GetAttribute("isa_cond_" .. _m) or ""
                             local _mo = _rv_ref:GetAttribute("isa_offgcd_" .. _m) or 0
                             local _prefix = (_mc ~= "") and (_mc .. " ") or ""
@@ -4386,6 +4406,12 @@ function Wise:UpdateGroupDisplay(name, instanceId, overrideOpts)
 			btn._wiseExtraAttrKeys = keys
 		end
 
+		-- Experimental per-press macrotext for macros over 255 characters
+		-- (modules/MacroPerPress.lua). No-op unless /wise perpress picks a mode.
+		if aType == "misc" and aValue == "custom_macro" and Wise.ApplyPerPressAttributes then
+			Wise:ApplyPerPressAttributes(btn, actionData.macroText, "s")
+		end
+
 		-- Press-and-hold: disabled by default, opt-in per-slot
 		if actionInfo.pressAndHold then
 			btn:SetAttribute("pressAndHoldAction", 1)
@@ -4674,6 +4700,9 @@ function Wise:UpdateGroupDisplay(name, instanceId, overrideOpts)
 					btn:SetAttribute("isa_clickbutton_name_" .. sIdx, cbName)
 					btn:SetAttribute("isa_cond_" .. sIdx, secureCond)
 					btn:SetAttribute("isa_offgcd_" .. sIdx, isOffGcd and 1 or 0)
+					if isCompiledStep and Wise.ApplyPerPressAttributes then
+						Wise:ApplyPerPressAttributes(btn, stateAction.macroText, sIdx)
+					end
 				end
 			end
 			btn:SetAttribute("isa_count", stateCount)
