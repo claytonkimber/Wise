@@ -580,4 +580,13 @@
             <KeyValue key="clearAction" value="WiseDB.lastMacroTrim = nil" type="string"/>
         </KeyValues>
     </Frame>
+
+    <Frame name="WiseDebugTest_NestedInstanceFrames" inherits="WiseDebugTestsData">
+        <KeyValues>
+            <KeyValue key="testName" value="Nested Interfaces: One Child Frame Set, Reused (Memory Leak)" type="string"/>
+            <KeyValue key="instructions" value="Added 2026-11-29. A jump-style nested interface used to get a brand-new frame set on every parent refresh, because the cooldown/aura update passes dropped it from Wise.frames. Frames are never freed, so Wise memory climbed steadily.\n1. Test on Wisecraic (Druid, Rivendare). Its own nested slot (ActionRing slot 3 opens Quest&amp;Midnight) uses embedded style, which never makes child frames, so build a scratch jump-style nest: create NestTestChild (circle) holding Barkskin, create NestTestParent (line), and add NestTestChild to a NestTestParent slot, leaving the nest style at its default (jump). /reload, wait 10 seconds, run the action: note driver frameCount and the nested instance listed (NestTestParent_&lt;n&gt;_NestTestChild).\n2. Open and close the parent interface 5-10 times, cast a few spells with cooldowns, change target, then run the action again: frameCount is UNCHANGED and the same nested instances are listed. (Before the fix, the nested instance vanished from the list and frameCount rose with every parent refresh.)\n3. Open the nested child: its buttons show cooldown swipes and usability like any other interface, and clicking a child button still works.\n4. Regression: delete NestTestChild, run the action: its nested instance is no longer listed. Then delete NestTestParent. BugGrabber shows no Wise errors." type="string"/>
+            <KeyValue key="action" value="local n = 0; for key, f in pairs(Wise.frames) do if f.groupName and f.groupName ~= key then n = n + 1; print(&apos;nested instance:&apos;, key, &apos;-&gt; group&apos;, f.groupName) end end; print(&apos;driver frameCount:&apos;, Wise.WiseStateDriver and Wise.WiseStateDriver:GetAttribute(&apos;frameCount&apos;), &apos;nested instances:&apos;, n)" type="string"/>
+            <KeyValue key="clearAction" value="" type="string"/>
+        </KeyValues>
+    </Frame>
 </Ui>

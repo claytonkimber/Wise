@@ -661,6 +661,7 @@ shipped `.zip`.
 - **Interface Conditionals:** Interface conditionals (e.g., `[wise:groupName]`) and Addon Loading Magic conditionals (e.g., `[aml:slotname]`) are dynamically generated and evaluated in `core/Conditionals.lua`.
 - **Specializations:** Action visibility based on specializations uses the 'spec' category. The `action.specRequirements` field stores a table of required spec IDs.
 - **Nesting Cycles:** `Wise:WouldCreateNestingCycle` in `modules/Nesting.lua` proactively prevents circular interface nesting by traversing the hierarchy via `Wise:GetParentInfo`.
+- **`Wise.frames` is keyed by group name OR nested-instance id.** A jump-style nested child is registered as `Parent_<pos>_<Child>` (`CreateGroupFrame(child, instanceId)`), which is never a group name. Code that maps a key back to its group must use `frame.groupName`. Until 2026-11-29 the four `UpdateAll*` passes tested the key against `WiseDB.groups`, which dropped every nested child on the first cooldown or aura event. The parent's next rebuild then made a new child frame tree, and frames are never freed, so Wise memory rose all session. `tests/nested_instance_frames.lua` guards it (mutation-tested).
 
 ### Graph Slots / Compiled `custom_macro` Steps
 

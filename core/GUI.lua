@@ -7585,8 +7585,13 @@ end
 function Wise:UpdateAllCooldowns()
 	local btnCount = 0
 	for name, frame in pairs(Wise.frames) do
-		-- Skip if group data is missing (stale frame check)
-		if not WiseDB.groups[name] then
+		-- Skip if group data is missing (stale frame check). Test the frame's own
+		-- group, not the key: a nested child is keyed by its instance id
+		-- ("Parent_3_Child"), which is never a group name. Testing the key dropped
+		-- every nested child on the first pass, so the parent's next rebuild made a
+		-- whole new child frame tree and leaked the old one (frames are never freed).
+		-- Same check in UpdateAllCharges/UpdateAllUsability/UpdateAllStates.
+		if not WiseDB.groups[frame.groupName or name] then
 			Wise.frames[name] = nil
 		elseif frame.buttons then
 			for _, btn in ipairs(frame.buttons) do
@@ -7708,8 +7713,8 @@ end
 
 function Wise:UpdateAllCharges()
 	for name, frame in pairs(Wise.frames) do
-		-- Skip if group data is missing (stale frame check)
-		if not WiseDB.groups[name] then
+		-- Skip if group data is missing (stale frame check; see UpdateAllCooldowns)
+		if not WiseDB.groups[frame.groupName or name] then
 			Wise.frames[name] = nil
 		elseif frame.buttons then
 			for _, btn in ipairs(frame.buttons) do
@@ -7981,8 +7986,8 @@ end
 
 function Wise:UpdateAllUsability()
 	for name, frame in pairs(Wise.frames) do
-		-- Skip if group data is missing (stale frame check)
-		if not WiseDB.groups[name] then
+		-- Skip if group data is missing (stale frame check; see UpdateAllCooldowns)
+		if not WiseDB.groups[frame.groupName or name] then
 			Wise.frames[name] = nil
 		elseif frame.buttons then
 			for _, btn in ipairs(frame.buttons) do
@@ -8142,7 +8147,8 @@ end
 
 function Wise:UpdateAllStates()
 	for name, frame in pairs(Wise.frames) do
-		if not WiseDB.groups[name] then
+		-- Stale frame check; see UpdateAllCooldowns
+		if not WiseDB.groups[frame.groupName or name] then
 			Wise.frames[name] = nil
 		elseif frame.buttons then
 			for _, btn in ipairs(frame.buttons) do
