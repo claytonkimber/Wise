@@ -1103,6 +1103,11 @@ function Wise:CreateGroupFrame(name, instanceId)
                                     else
                                         _newMacro = "#showtooltip\n" .. _line
                                     end
+                                elseif #_newMacro + 1 + #_line > 255 then
+                                    -- The client runs only 255 characters of macrotext and
+                                    -- cuts mid-word. Stop stacking here; for sequence this
+                                    -- leaves the pointer on this step for the next press.
+                                    break
                                 else
                                     _newMacro = _newMacro .. "\n" .. _line
                                 end
@@ -2616,6 +2621,12 @@ function Wise:GetSecureAttributes(actionData, conditions, barIndex)
 			secureType = "macro"
 			secureAttr = "macrotext"
 			secureValue = actionData.macroText or ""
+			-- The client runs only 255 characters of macrotext and cuts mid-word,
+			-- which turns "[nooverridebar" into "Unknown macro option: overri".
+			-- Cut at a whole line instead, and say what was left out.
+			if Wise.FitMacroTextForButton then
+				secureValue = Wise:FitMacroTextForButton(secureValue)
+			end
 		elseif aValue:match("^spec_equip_") then
 			local slotIdx = tonumber(aValue:match("^spec_equip_(%d+)"))
 			secureType = "macro"

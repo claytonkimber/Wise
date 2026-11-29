@@ -90,6 +90,8 @@ local VALID_CONDITIONALS = {
 	["vehicleui"] = true,
 	["worn"] = true,
 	["advflyable"] = true,
+	["bar"] = true, -- native alias of actionbar
+	["shapeshift"] = true,
 
 	-- Target Modifiers (base names)
 	["@player"] = true,

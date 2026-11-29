@@ -571,4 +571,13 @@
             <KeyValue key="clearAction" value="" type="string"/>
         </KeyValues>
     </Frame>
+
+    <Frame name="WiseDebugTest_MacroOptionGate" inherits="WiseDebugTestsData">
+        <KeyValues>
+            <KeyValue key="testName" value="Macros: Unknown Options and Over-255 Text Are Not Saved" type="string"/>
+            <KeyValue key="instructions" value="Added 2026-11-27. A 442-character compiled macro (ActionBar slot 1) was cut by WoW at 255 characters inside [nooverridebar], and chat showed &quot;Unknown macro option: overri&quot;.\n1. /reload. Chat must NOT show &quot;Unknown macro option&quot;. If it shows &quot;Wise: a macro is N characters, but WoW only runs 255. Left out: ...&quot;, some slot sent an over-long macro to a button: run the action, which prints WiseDB.lastMacroTrim (length, first line, dropped lines, stack) so the sending code path can be found.\n2. Add a Custom Macro slot and type /cast [combat,nooverri] Fireball. A red line under the box says nooverri is not a WoW macro option and the macro is not saved. Reselect the slot: it shows the previous text.\n3. Change it to /cast [combat] Fireball: the red line disappears and the slot saves.\n4. Type /cast [bank] Fireball: the red line says [bank] is a Wise conditional that belongs in the Conditions field.\n5. Paste a macro over 255 characters: the counter turns red and the red line gives the length.\n6. In a slot&apos;s Conditions field type [nooverri]: the red X tooltip ends with &quot;Not saved until this is fixed.&quot; Click away and reselect the slot: the field shows the previous condition.\n7. Regression: [combat,nomod:shift] in Conditions still saves, and a macro line /p [Kick] on me saves with no red line. BugGrabber shows no Wise errors." type="string"/>
+            <KeyValue key="action" value="local t = WiseDB.lastMacroTrim; if not t then print(&apos;Wise has not trimmed a macro (this session or the last saved one)&apos;) return end; print(&apos;trimmed length:&apos;, t.length, &apos;first line:&apos;, t.firstLine); for _, l in ipairs(t.dropped or {}) do print(&apos;  dropped:&apos;, l) end; print(t.stack or &apos;no stack&apos;)" type="string"/>
+            <KeyValue key="clearAction" value="WiseDB.lastMacroTrim = nil" type="string"/>
+        </KeyValues>
+    </Frame>
 </Ui>

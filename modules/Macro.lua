@@ -90,6 +90,263 @@ function Wise:FindUnknownSlashCommands(macroText)
 	return unknown
 end
 
+-- ============================================================================
+-- Macro options and the 255-character limit
+-- ============================================================================
+--
+-- WoW prints "Unknown macro option: <name>" to CHAT when a macro line uses an
+-- option it does not know. It is not a Lua error, so no pcall can catch it at
+-- run time. Bad text has to be stopped before it is saved.
+--
+-- This is the client's own vocabulary only. Wise's tokens ([bank], [moving],
+-- [zone:...]) work in a slot's Conditions field, which Wise evaluates itself;
+-- inside a macro body they go straight to the client, which does not know them.
+-- VALID_CONDITIONALS in core/Conditionals.lua mixes both kinds, so it cannot be
+-- reused here.
+local NATIVE_MACRO_OPTIONS = {
+	actionbar = true,
+	advflyable = true,
+	bar = true,
+	bonusbar = true,
+	btn = true,
+	button = true,
+	canexitvehicle = true,
+	channeling = true,
+	combat = true,
+	cursor = true,
+	dead = true,
+	equipped = true,
+	exists = true,
+	extrabar = true,
+	flyable = true,
+	flying = true,
+	form = true,
+	group = true,
+	harm = true,
+	help = true,
+	indoors = true,
+	known = true,
+	mod = true,
+	modifier = true,
+	mounted = true,
+	outdoors = true,
+	overridebar = true,
+	party = true,
+	pet = true,
+	petbattle = true,
+	possessbar = true,
+	pvpcombat = true,
+	raid = true,
+	resting = true,
+	shapeshift = true,
+	spec = true,
+	stance = true,
+	stealth = true,
+	swimming = true,
+	talent = true,
+	unithasvehicleui = true,
+	vehicleui = true,
+	worn = true,
+}
+
+-- Since 11.0 the client runs only the first 255 characters of a secure button's
+-- macrotext and silently drops the rest, even mid-word. A cut inside
+-- "[nooverridebar" leaves "[nooverri", which the client reports as
+-- "Unknown macro option: overri" (it strips the "no" before looking it up).
+Wise.MACRO_TEXT_LIMIT = 255
+local MACRO_TEXT_LIMIT = Wise.MACRO_TEXT_LIMIT
+
+-- Commands whose arguments the client parses for options. These are always
+-- checked; any other command is checked only if IsSecureCmd says it is secure.
+-- Chat commands are never checked: in "/p [Kick] on me" the brackets are text.
+local OPTION_COMMANDS = {
+	["/cast"] = true,
+	["/use"] = true,
+	["/castsequence"] = true,
+	["/castrandom"] = true,
+	["/userandom"] = true,
+	["/click"] = true,
+	["/target"] = true,
+	["/focus"] = true,
+	["/stopmacro"] = true,
+	["#show"] = true,
+	["#showtooltip"] = true,
+}
+
+local function CommandTakesOptions(cmd)
+	cmd = cmd:lower()
+	if OPTION_COMMANDS[cmd] then
+		return true
+	end
+	if cmd:sub(1, 1) ~= "/" then
+		return false
+	end
+	return (IsSecureCmd and IsSecureCmd(cmd)) and true or false
+end
+
+-- Classifies one option token as typed inside [...]. Returns nil when the client
+-- accepts it, else "unknown" or "wise" (a Wise-only token the client rejects).
+local function ClassifyOption(token)
+	local lower = token:lower()
+	-- Unit targets are free-form: "@Wisecraic" and "@nameplate3" are both valid.
+	if lower:sub(1, 1) == "@" or lower:match("^target%s*=") then
+		return nil
+	end
+	if lower:match("^wise:") or lower:match("^aml:") then
+		return "wise"
+	end
+	local base = lower:match("^([^:]+)") or lower
+	base = base:match("^%s*(.-)%s*$")
+	local check = base
+	if not NATIVE_MACRO_OPTIONS[check] and check:sub(1, 2) == "no" then
+		check = check:sub(3)
+	end
+	if NATIVE_MACRO_OPTIONS[check] then
+		return nil
+	end
+	local engine = Wise.CondEngine
+	local custom = engine and engine.CUSTOM_VIS_CONDITIONALS
+	if custom and (custom[check] or custom[base]) then
+		return "wise"
+	end
+	return "unknown"
+end
+
+-- Every option problem in a macro body, in order. Each entry is
+-- { line = <1-based line number>, option = <token as typed>, kind = ... } where
+-- kind is "unknown", "wise" or "unclosed". Returns nil when there are none.
+-- Only the [...] groups that open each ;-separated clause are options, so a
+-- bracket inside a spell or item name is never mistaken for one.
+function Wise:FindMacroOptionProblems(macroText)
+	if type(macroText) ~= "string" then
+		return nil
+	end
+	local problems
+	local function add(lineNo, option, kind)
+		problems = problems or {}
+		table.insert(problems, { line = lineNo, option = option, kind = kind })
+	end
+	local lineNo = 0
+	for line in (macroText .. "\n"):gmatch("([^\n]*)\n") do
+		lineNo = lineNo + 1
+		local cmd, args = line:match("^%s*([/#]%S*)%s*(.-)%s*$")
+		if cmd and CommandTakesOptions(cmd) then
+			for clause in (args .. ";"):gmatch("([^;]*);") do
+				local rest = clause:match("^%s*(.*)$")
+				while rest:sub(1, 1) == "[" do
+					local close = rest:find("]", 2, true)
+					if not close then
+						add(lineNo, rest, "unclosed")
+						break
+					end
+					for token in rest:sub(2, close - 1):gmatch("[^,]+") do
+						token = token:match("^%s*(.-)%s*$")
+						if token ~= "" then
+							local kind = ClassifyOption(token)
+							if kind then
+								add(lineNo, token, kind)
+							end
+						end
+					end
+					rest = rest:sub(close + 1):match("^%s*(.*)$")
+				end
+			end
+		end
+	end
+	return problems
+end
+
+-- Why a macro body must not be saved, as one readable sentence, or nil when it
+-- is fine. Over-length and option problems both mean the client would not run
+-- the macro as written.
+function Wise:GetMacroSaveProblem(macroText)
+	if type(macroText) ~= "string" then
+		return nil
+	end
+	local len = string.len(macroText)
+	if len > MACRO_TEXT_LIMIT then
+		return string.format(
+			"%d/%d characters. WoW only runs the first %d, so the end would be cut off.",
+			len,
+			MACRO_TEXT_LIMIT,
+			MACRO_TEXT_LIMIT
+		)
+	end
+	local problems = Wise:FindMacroOptionProblems(macroText)
+	local p = problems and problems[1]
+	if not p then
+		return nil
+	end
+	if p.kind == "unclosed" then
+		return string.format('line %d has a "[" that is never closed.', p.line)
+	elseif p.kind == "wise" then
+		return string.format(
+			"line %d: [%s] is a Wise conditional. Put it in the Conditions field, not in the macro.",
+			p.line,
+			p.option
+		)
+	end
+	return string.format('line %d: "%s" is not a WoW macro option.', p.line, p.option)
+end
+
+-- Cuts macro text down to the whole lines that fit the client's limit. Returns
+-- the fitted text plus the list of dropped lines (nil when nothing was cut).
+-- Never cuts inside a line, so the client never sees half an option. Once a
+-- line does not fit, every later line is dropped too: running line 6 without
+-- line 5 would change what the macro does.
+function Wise:FitMacroText(text)
+	if type(text) ~= "string" or string.len(text) <= MACRO_TEXT_LIMIT then
+		return text, nil
+	end
+	local kept, dropped, size = {}, {}, 0
+	for line in text:gmatch("[^\n]+") do
+		local add = (#kept == 0) and string.len(line) or (string.len(line) + 1)
+		if #dropped == 0 and size + add <= MACRO_TEXT_LIMIT then
+			kept[#kept + 1] = line
+			size = size + add
+		else
+			dropped[#dropped + 1] = line
+		end
+	end
+	return table.concat(kept, "\n"), dropped
+end
+
+-- FitMacroText for text about to become a secure button's macrotext. Says once
+-- per session (per distinct text) what was left out, and keeps the last case in
+-- WiseDB.lastMacroTrim with a stack, so the code path that sent an over-long
+-- macro can be read back from SavedVariables after a /reload.
+local warnedTrim = {}
+function Wise:FitMacroTextForButton(text)
+	local fitted, dropped = Wise:FitMacroText(text)
+	if dropped and not warnedTrim[text] then
+		warnedTrim[text] = true
+		local names = {}
+		for _, line in ipairs(dropped) do
+			local what = line:gsub("^%s*[/#]%S*%s*", ""):gsub("%b[]", ""):match("^%s*(.-)%s*$")
+			if what and what ~= "" then
+				names[#names + 1] = what
+			end
+		end
+		print(
+			string.format(
+				"|cff00ccffWise|r: a macro is %d characters, but WoW only runs %d. Left out: %s",
+				string.len(text),
+				MACRO_TEXT_LIMIT,
+				(#names > 0) and table.concat(names, ", ") or (#dropped .. " line(s)")
+			)
+		)
+		if WiseDB then
+			WiseDB.lastMacroTrim = {
+				length = string.len(text),
+				firstLine = text:match("^[^\n]*"),
+				dropped = dropped,
+				stack = debugstack and debugstack(2, 8, 0) or nil,
+			}
+		end
+	end
+	return fitted
+end
+
 function Wise:SetMacroText(action, text)
 	action.macroText = text
 	-- Auto-rename if currently default
@@ -239,12 +496,16 @@ function Wise:CreateMacroEditor(panel, action, y)
 	charCount:SetText("0/255")
 	table.insert(panel.controls, charCount)
 
-	-- Unknown-command notice. Sits under the body box and only takes space when
-	-- there is something to say. This WARNS, it does not block: the macro still
-	-- saves and still compiles. A command this check does not recognize is far
-	-- more likely to be an addon command registered late than a real mistake,
-	-- and silently discarding a macro is the failure mode this whole area of the
-	-- code has been bitten by repeatedly.
+	-- Notice line under the body box; only takes space when there is something
+	-- to say. Two severities:
+	--  * Unknown slash COMMAND: yellow, WARNS only, the macro still saves. Such a
+	--    command is far more likely an addon command registered late than a real
+	--    mistake.
+	--  * Unknown macro OPTION, unclosed "[", or over 255 characters: red, BLOCKS
+	--    the save. The option vocabulary is fixed by the client (addons cannot
+	--    add to it), and the client would mangle the macro anyway. The text stays
+	--    in the box so nothing typed is lost; the action keeps its last valid
+	--    text until the problem is fixed.
 	local cmdWarning = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 	cmdWarning:SetPoint("TOPLEFT", bg, "BOTTOMLEFT", 5, -2)
 	cmdWarning:SetPoint("RIGHT", bg, "RIGHT", -60, 0)
@@ -253,7 +514,18 @@ function Wise:CreateMacroEditor(panel, action, y)
 	cmdWarning:SetText("")
 	table.insert(panel.controls, cmdWarning)
 
+	-- Returns the blocking problem (a string) when the text must not be saved.
 	local function UpdateCommandWarning(text)
+		local problem = Wise.GetMacroSaveProblem and Wise:GetMacroSaveProblem(text)
+		if problem then
+			-- Text already stored (e.g. saved before this check existed) is not
+			-- "not saved"; it is saved and broken.
+			local prefix = (text == (action.macroText or "")) and "WoW will reject this: " or "Not saved: "
+			cmdWarning:SetTextColor(1, 0.25, 0.25)
+			cmdWarning:SetText(prefix .. problem)
+			return problem
+		end
+		cmdWarning:SetTextColor(1, 0.82, 0)
 		local unknown = Wise.FindUnknownSlashCommands and Wise:FindUnknownSlashCommands(text)
 		if unknown and #unknown > 0 then
 			cmdWarning:SetText(
@@ -263,17 +535,19 @@ function Wise:CreateMacroEditor(panel, action, y)
 		else
 			cmdWarning:SetText("")
 		end
+		return nil
 	end
 
+	-- Returns the blocking problem, if any (see UpdateCommandWarning).
 	local function UpdateCharCount(text)
 		local count = string.len(text or "")
-		charCount:SetText(count .. "/255")
-		if count > 255 then
+		charCount:SetText(count .. "/" .. Wise.MACRO_TEXT_LIMIT)
+		if count > Wise.MACRO_TEXT_LIMIT then
 			charCount:SetTextColor(1, 0, 0, 1) -- Red
 		else
 			charCount:SetTextColor(1, 1, 1, 1) -- White
 		end
-		UpdateCommandWarning(text)
+		return UpdateCommandWarning(text)
 	end
 
 	-- Helper: Strip colors for saving
@@ -343,9 +617,12 @@ function Wise:CreateMacroEditor(panel, action, y)
 		-- Clean text for storage
 		local cleanText = Wise:StripMacroColors(rawText)
 
-		Wise:SetMacroText(action, cleanText)
+		-- Text WoW would reject is not saved; the red notice says why.
+		if UpdateCharCount(cleanText) then
+			return
+		end
 
-		UpdateCharCount(cleanText)
+		Wise:SetMacroText(action, cleanText)
 
 		-- Auto-rename text field if it changed
 		if action.name and nameEdit:GetText() ~= action.name then
@@ -371,11 +648,12 @@ function Wise:CreateMacroEditor(panel, action, y)
 	local initialText = action.macroText or ""
 	local resolvedInitial = Wise:ResolveAndColorMacro(initialText)
 	editBox:SetText(resolvedInitial)
-	if initialText ~= resolvedInitial then
+	local cleanInitial = Wise:StripMacroColors(resolvedInitial)
+	local initialProblem = UpdateCharCount(cleanInitial)
+	if initialText ~= resolvedInitial and not initialProblem then
 		-- Update saved state if resolution happened immediately (e.g. legacy data)
-		Wise:SetMacroText(action, Wise:StripMacroColors(resolvedInitial))
+		Wise:SetMacroText(action, cleanInitial)
 	end
-	UpdateCharCount(Wise:StripMacroColors(resolvedInitial))
 
 	editBox:SetScript("OnCursorChanged", function(self, x, y, w, h)
 		-- Handle scrolling

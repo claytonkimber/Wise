@@ -53,6 +53,19 @@ function Wise:ValidateMouseWheelBinding(group, isSlot)
 		"Mouse Wheel inputs can only be used with 'Toggle on Press' (no trigger) or 'On Key Press' trigger methods."
 end
 
+-- True when a condition string may be stored. Text the validator rejects is not
+-- saved: the field keeps what was typed, the red X next to it (see
+-- CreateConditionValidator) says why, and the stored value stays at the last
+-- valid text. An unknown option would otherwise reach SecureCmdOptionParse and
+-- the client would print "Unknown macro option" every time it is evaluated.
+local function IsSavableCondition(text)
+	if not Wise.ValidateVisibilityCondition then
+		return true
+	end
+	return (Wise:ValidateVisibilityCondition(text)) == true
+end
+Wise.IsSavableCondition = IsSavableCondition
+
 local function CreateConditionValidator(editBox, panel)
 	local status = CreateFrame("Button", nil, panel)
 	status:SetSize(20, 20)
@@ -85,7 +98,7 @@ local function CreateConditionValidator(editBox, panel)
 			status.icon:SetTexture("Interface\\RAIDFRAME\\ReadyCheck-NotReady")
 			status:Show()
 			status.isValid = false
-			status.tooltip = err
+			status.tooltip = (err or "") .. "\nNot saved until this is fixed."
 		end
 	end
 
@@ -859,6 +872,9 @@ function Wise:RenderActionProperties(panel, group, slotIdx, stateIdx, y)
 
 		local function UpdateCondData(self)
 			local text = self:GetText()
+			if not IsSavableCondition(text) then
+				return
+			end
 			graphNode.condition = text
 			if Wise.ExportSlotConfiguratorData then
 				Wise:ExportSlotConfiguratorData()
@@ -1409,6 +1425,9 @@ function Wise:RenderActionProperties(panel, group, slotIdx, stateIdx, y)
 
 	local function UpdateCondData(self)
 		local text = self:GetText()
+		if not IsSavableCondition(text) then
+			return
+		end
 		action.conditions = (text ~= "") and text or nil
 		if Wise.RefreshActionsView and Wise.OptionsFrame and Wise.OptionsFrame.Middle then
 			Wise:RefreshActionsView(Wise.OptionsFrame.Middle.Content)
@@ -5152,7 +5171,7 @@ function Wise:RenderGroupProperties(panel, group, y)
 				group.visibilitySettings = {}
 			end
 			local newText = self:GetText()
-			if group.visibilitySettings.customShow == newText then
+			if group.visibilitySettings.customShow == newText or not IsSavableCondition(newText) then
 				return
 			end
 			group.visibilitySettings.customShow = newText
@@ -5208,7 +5227,7 @@ function Wise:RenderGroupProperties(panel, group, y)
 				group.visibilitySettings = {}
 			end
 			local newText = self:GetText()
-			if group.visibilitySettings.customHide == newText then
+			if group.visibilitySettings.customHide == newText or not IsSavableCondition(newText) then
 				return
 			end
 			group.visibilitySettings.customHide = newText
