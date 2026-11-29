@@ -112,6 +112,101 @@ local function BuildAutoName(slot)
 end
 
 -- ============================================================================
+-- Active slot: is everything this slot sets already in effect?
+-- ============================================================================
+
+-- True when every part the slot sets (spec, talent loadout, equipment set) is
+-- in effect now. Parts it leaves unset are ignored; a slot that sets nothing is
+-- never active. Drives the slot's highlight in UpdateButtonState (core/GUI.lua).
+-- When a part cannot be confirmed (API missing), the answer is false: a wrong
+-- highlight is worse than none.
+--
+-- The loadout is compared with GetLastSelectedSavedConfigID, NOT
+-- GetActiveConfigID: the active config is the live working copy and has its own
+-- ID, which never equals a saved loadout's ID.
+--
+-- Read live on every call. It runs only for visible buttons, and a cache would
+-- need clearing on every slot edit as well as on gear and talent events.
+function Wise:IsSpecEquipSlotActive(slotIndex)
+	local slots = WiseDB and WiseDB.specEquipSlots
+	local slot = slots and slots[tonumber(slotIndex)]
+	if not slot then
+		return false
+	end
+	if not (slot.specIndex or slot.talentConfigID or slot.equipmentSetName) then
+		return false
+	end
+	if slot.class then
+		local _, playerClass = UnitClass("player")
+		if slot.class ~= playerClass then
+			return false
+		end
+	end
+
+	local S = C_SpecializationInfo
+	local currentSpec = S and S.GetSpecialization and S.GetSpecialization()
+	if slot.specIndex and slot.specIndex ~= currentSpec then
+		return false
+	end
+
+	if slot.talentConfigID then
+		local CT = C_ClassTalents
+		if not (CT and CT.GetLastSelectedSavedConfigID and currentSpec and currentSpec ~= 0) then
+			return false
+		end
+		local specID = S.GetSpecializationInfo(currentSpec)
+		if not specID or CT.GetLastSelectedSavedConfigID(specID) ~= slot.talentConfigID then
+			return false
+		end
+	end
+
+	if slot.equipmentSetName then
+		local ES = C_EquipmentSet
+		local setID = ES and ES.GetEquipmentSetID and ES.GetEquipmentSetID(slot.equipmentSetName)
+		if not setID then
+			return false
+		end
+		local _, _, _, isEquipped = ES.GetEquipmentSetInfo(setID)
+		if not isEquipped then
+			return false
+		end
+	end
+
+	return true
+end
+
+-- Gear, loadout and spec changes move the highlight while the list is open
+-- (hovering it after a click, say). Showing a group re-runs UpdateButtonState
+-- already; these events cover the case where it stays shown. Coalesced into
+-- one pass per frame: an equipment set swap fires PLAYER_EQUIPMENT_CHANGED
+-- once per item (Rule 12 #2). pcall: an event a client lacks (WoW Forever)
+-- must not stop the rest registering.
+local highlightFrame = CreateFrame("Frame")
+for _, event in ipairs({
+	"PLAYER_EQUIPMENT_CHANGED",
+	"EQUIPMENT_SWAP_FINISHED",
+	"EQUIPMENT_SETS_CHANGED",
+	"TRAIT_CONFIG_UPDATED",
+	"ACTIVE_COMBAT_CONFIG_CHANGED",
+	"PLAYER_SPECIALIZATION_CHANGED",
+}) do
+	pcall(highlightFrame.RegisterEvent, highlightFrame, event)
+end
+local highlightRefreshPending = false
+local function RefreshSlotHighlights()
+	highlightRefreshPending = false
+	if Wise.UpdateAllStates then
+		Wise:UpdateAllStates()
+	end
+end
+highlightFrame:SetScript("OnEvent", function()
+	if not highlightRefreshPending then
+		highlightRefreshPending = true
+		C_Timer.After(0, RefreshSlotHighlights)
+	end
+end)
+
+-- ============================================================================
 -- Execution: Switch spec/loadout and equip gear
 -- ============================================================================
 

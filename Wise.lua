@@ -494,22 +494,22 @@ function Wise:UpdateWiserInterfaces(isSpecChange)
 	end
 
 	-- 4. Specs
+	-- Every spec is listed, the active one included: UpdateButtonState highlights
+	-- it (as Forms does the current form). Leaving it out made the player work
+	-- out which spec they were in from the one that was missing.
 	local specGroup = EnsureWiserGroup("Specs", "circle")
 	local numSpecs = GetNumSpecializations()
-	local currentSpecIndex = GetSpecialization()
 
 	for i = 1, numSpecs do
-		if i ~= currentSpecIndex then
-			local id, name, _, icon = GetSpecializationInfo(i)
-			if id then
-				table.insert(specGroup.buttons, {
-					type = "misc",
-					value = "spec_" .. i, -- Use Index for simpler macro
-					name = name,
-					icon = icon,
-					category = "global",
-				})
-			end
+		local id, name, _, icon = GetSpecializationInfo(i)
+		if id then
+			table.insert(specGroup.buttons, {
+				type = "misc",
+				value = "spec_" .. i, -- Use Index for simpler macro
+				name = name,
+				icon = icon,
+				category = "global",
+			})
 		end
 	end
 	if Wise.frames["Specs"] and Wise.frames["Specs"]:IsShown() then

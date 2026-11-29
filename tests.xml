@@ -589,4 +589,22 @@
             <KeyValue key="clearAction" value="" type="string"/>
         </KeyValues>
     </Frame>
+
+    <Frame name="WiseDebugTest_SpecsActiveHighlight" inherits="WiseDebugTestsData">
+        <KeyValues>
+            <KeyValue key="testName" value="Specs Interface: Active Spec Highlighted" type="string"/>
+            <KeyValue key="instructions" value="Added 2026-11-29. The Specs interface used to leave out the active spec, so you had to work out which spec you were in from the one that was missing. It now lists every spec and highlights the active one, as Forms does for the current form.\n1. Test on Wisecraic (Druid, Rivendare). /reload, then hover the Specs interface (bottom of the screen): all four specs are listed, and only the active spec has the bright square highlight on its icon. Run the action: it prints which button Wise thinks is active.\n2. Click the highlighted spec: chat says &quot;[Wise] That spec is already active.&quot; and no spec change starts.\n3. Click another spec and let the switch finish. Hover the Specs interface again: the highlight has moved to the new spec and left the old one.\n4. Regression: a misc &quot;Activate &lt;spec&gt;&quot; slot on any bar highlights while that spec is active. Spec and Equipment Changer slots follow their own rule (see that test). BugGrabber shows no Wise errors." type="string"/>
+            <KeyValue key="action" value="local S = C_SpecializationInfo; local cur = S.GetSpecialization(); print(&apos;current spec index:&apos;, cur, &apos;spec ID:&apos;, cur and S.GetSpecializationInfo(cur)); for i = 1, GetNumSpecializations() do local _, name = S.GetSpecializationInfo(i); print(&apos;spec_&apos; .. i, name, Wise:IsSpecActionActive(i) and &apos;ACTIVE&apos; or &apos;-&apos;) end" type="string"/>
+            <KeyValue key="clearAction" value="" type="string"/>
+        </KeyValues>
+    </Frame>
+
+    <Frame name="WiseDebugTest_SpecEquipActiveHighlight" inherits="WiseDebugTestsData">
+        <KeyValues>
+            <KeyValue key="testName" value="Spec and Equipment Changer: Active Slot Highlighted" type="string"/>
+            <KeyValue key="instructions" value="Added 2026-11-29. A slot is highlighted when every part it sets (spec, talent loadout, equipment set) is in effect; parts it leaves unset are ignored. Two slots sharing a spec must not both light up: the loadout and gear decide. Not yet checked in game: whether GetLastSelectedSavedConfigID returns the saved loadout ID the slot stores, and what isEquipped reports for a set with every slot ignored (Wisecraic&apos;s &quot;naked&quot; set).\n1. Test on Wisecraic (Druid, Rivendare), which has two Guardian slots (method M+ / Guardian gear, and Elune / naked) and one Restoration slot. /reload and run the action: it prints the current spec, saved loadout and equipped sets, and which slots Wise thinks are active.\n2. Hover the Spec and Equipment Changer: exactly the slot(s) the action lists as ACTIVE have the bright square on their icon. If you are in Guardian with the M+ loadout and Guardian gear, only that slot is lit.\n3. Keep hovering and click the other Guardian slot: once the loadout and gear change, the highlight moves to it without moving the mouse away.\n4. Equip one item by hand that breaks the set: the slot&apos;s highlight goes out. Re-equip the set: it comes back.\n5. Regression: the Specs interface still highlights only the active spec. BugGrabber shows no Wise errors." type="string"/>
+            <KeyValue key="action" value="local S = C_SpecializationInfo; local cur = S.GetSpecialization(); local id = cur and S.GetSpecializationInfo(cur); print(&apos;spec index:&apos;, cur, &apos;spec ID:&apos;, id, &apos;saved loadout:&apos;, id and C_ClassTalents.GetLastSelectedSavedConfigID(id)); for _, setID in ipairs(C_EquipmentSet.GetEquipmentSetIDs() or {}) do local name, _, _, eq = C_EquipmentSet.GetEquipmentSetInfo(setID); print(&apos;set:&apos;, name, eq and &apos;EQUIPPED&apos; or &apos;-&apos;) end; for i, slot in ipairs(WiseDB.specEquipSlots or {}) do print(&apos;slot &apos; .. i, slot.name, &apos;spec&apos;, slot.specIndex, &apos;loadout&apos;, slot.talentConfigID, &apos;set&apos;, slot.equipmentSetName, Wise:IsSpecEquipSlotActive(i) and &apos;ACTIVE&apos; or &apos;-&apos;) end" type="string"/>
+            <KeyValue key="clearAction" value="" type="string"/>
+        </KeyValues>
+    </Frame>
 </Ui>

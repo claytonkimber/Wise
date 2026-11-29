@@ -2652,9 +2652,14 @@ function Wise:GetSecureAttributes(actionData, conditions, barIndex)
 			secureType = "macro"
 			secureAttr = "macrotext"
 			if specIndex then
-				secureValue = "/run local func = C_SpecializationInfo and C_SpecializationInfo.SetSpecialization or SetSpecialization; if func then func("
+				-- The Specs interface lists the active spec too (highlighted), so a
+				-- press on it says so instead of asking the server to switch to it.
+				-- Keep well under the 255-character macrotext cap.
+				secureValue = "/run local S=C_SpecializationInfo; local f=S.SetSpecialization or SetSpecialization; if S.GetSpecialization()=="
 					.. specIndex
-					.. ") else print('[Wise] SetSpecialization API not found') end"
+					.. " then print('[Wise] That spec is already active.') elseif f then f("
+					.. specIndex
+					.. ") end"
 			else
 				secureValue = "/run print('[Wise] Unknown spec value')"
 			end
@@ -8033,6 +8038,26 @@ local function RebuildShapeshiftCache()
 	end
 end
 
+-- True when a "spec_<n>" misc action points at the spec the player is in now.
+-- n <= 10 is a spec INDEX (the Specs wiser interface); larger n is a spec ID
+-- (the "Activate <spec>" misc action). Same split as GetSecureAttributes.
+-- C_SpecializationInfo is read at call time, not hoisted, so tests can stub it.
+function Wise:IsSpecActionActive(val)
+	val = tonumber(val)
+	local S = C_SpecializationInfo
+	if not val or not S or not S.GetSpecialization then
+		return false
+	end
+	local current = S.GetSpecialization()
+	if not current or current == 0 then
+		return false
+	end
+	if val <= 10 then
+		return val == current
+	end
+	return val == S.GetSpecializationInfo(current)
+end
+
 -- Rebuild cache on relevant events
 local shapeshiftCacheFrame = CreateFrame("Frame")
 shapeshiftCacheFrame:RegisterEvent("UPDATE_SHAPESHIFT_FORMS")
@@ -8115,6 +8140,17 @@ function Wise:UpdateButtonState(btn)
 					vClone.icon:SetTexture(formIcon)
 				end
 			end
+		end
+		-- "^spec_(%d+)$" cannot match "spec_equip_<n>": "e" is not a digit.
+		local specVal = actionValue:match("^spec_(%d+)$")
+		if specVal then
+			isActive = Wise:IsSpecActionActive(specVal)
+		end
+		-- Spec and Equipment Changer slot: lit when its spec, loadout and gear
+		-- are all in effect (wiser/SpecAndEquip.lua, loaded after this file).
+		local seIdx = actionValue:match("^spec_equip_(%d+)$")
+		if seIdx and Wise.IsSpecEquipSlotActive then
+			isActive = Wise:IsSpecEquipSlotActive(seIdx)
 		end
 		local amIdx = actionValue:match("^addon_magic_(%d+)")
 		if amIdx then
