@@ -134,7 +134,7 @@ function Wise:PopulateActionTooltip(tooltip, owner, actionType, actionValue, act
 	elseif type == "custom_macro" then
 		tooltip:SetText("Custom Macro", 1, 1, 1)
 		if data and data.macroText then
-			tooltip:AddLine(data.macroText, 0.8, 0.8, 0.8, true)
+			tooltip:AddLine(Wise:ExpandMacroTokens(data.macroText), 0.8, 0.8, 0.8, true)
 		end
 		return true
 	elseif type == "mount" then

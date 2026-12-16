@@ -3015,7 +3015,7 @@ function Wise:GetActiveRotationSpells()
 							then
 								local macroText = ""
 								if action.macroText and action.macroText ~= "" then
-									macroText = action.macroText
+									macroText = Wise:ExpandMacroTokens(action.macroText) -- or a token never matches a name
 								elseif action.value then
 									if string.sub(action.value, 1, 1) == "/" then
 										macroText = action.value

@@ -2646,7 +2646,10 @@ function Wise:GetSecureAttributes(actionData, conditions, barIndex)
 		elseif aValue == "custom_macro" then
 			secureType = "macro"
 			secureAttr = "macrotext"
-			secureValue = actionData.macroText or ""
+			-- {{spell:id}} tokens become what THIS client calls the spell, before
+			-- the fit below, so 255 is measured on what WoW receives. The stored
+			-- text keeps its tokens (core/Retoken.lua).
+			secureValue = Wise:ExpandMacroTokens(actionData.macroText or "")
 			-- The client runs only 255 characters of macrotext and cuts mid-word,
 			-- which turns "[nooverridebar" into "Unknown macro option: overri".
 			-- Cut at a whole line instead, and say what was left out.
@@ -4422,7 +4425,7 @@ function Wise:UpdateGroupDisplay(name, instanceId, overrideOpts)
 		-- Experimental per-press macrotext for macros over 255 characters
 		-- (modules/MacroPerPress.lua). No-op unless /wise perpress picks a mode.
 		if aType == "misc" and aValue == "custom_macro" and Wise.ApplyPerPressAttributes then
-			Wise:ApplyPerPressAttributes(btn, actionData.macroText, "s")
+			Wise:ApplyPerPressAttributes(btn, Wise:ExpandMacroTokens(actionData.macroText), "s")
 		end
 
 		-- Press-and-hold: disabled by default, opt-in per-slot
@@ -4716,7 +4719,7 @@ function Wise:UpdateGroupDisplay(name, instanceId, overrideOpts)
 					btn:SetAttribute("isa_cond_" .. sIdx, secureCond)
 					btn:SetAttribute("isa_offgcd_" .. sIdx, isOffGcd and 1 or 0)
 					if isCompiledStep and Wise.ApplyPerPressAttributes then
-						Wise:ApplyPerPressAttributes(btn, stateAction.macroText, sIdx)
+						Wise:ApplyPerPressAttributes(btn, Wise:ExpandMacroTokens(stateAction.macroText), sIdx)
 					end
 				end
 			end

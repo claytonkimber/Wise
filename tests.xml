@@ -634,4 +634,21 @@
             <KeyValue key="clearAction" value="if Wise.frames[&apos;test&apos;] and WiseDB.groups[&apos;test&apos;] and WiseDB.groups[&apos;test&apos;].perPressTest then Wise:DeleteGroup(&apos;test&apos;); Wise:UpdateBindings() end" type="string"/>
         </KeyValues>
     </Frame>
+    <Frame name="WiseDebugTest_RetokenDurableMacros" inherits="WiseDebugTestsData">
+        <KeyValues>
+            <KeyValue key="testName" value="Durable Macro Tokens (Retoken)" type="string"/>
+            <KeyValue key="instructions" value="Check that {{spell:id}} tokens in a custom macro are saved as typed and become spell names only when the macro is used (on a Druid; other classes swap in a spell they know).
+1. Make a Custom Macro slot and type: /cast {{spell:774}}
+2. The line under the box reads &apos;Resolves to: /cast Rejuvenation&apos;. The box still shows {{spell:774}}.
+3. Press the slot: it casts Rejuvenation, and the icon is Rejuvenation&apos;s, not a question mark. Hover it: the tooltip shows the name.
+4. /reload and reopen the macro: it still shows {{spell:774}}. (The editor used to replace it with the name at once.)
+5. Type /cast {{spell:99999999}}: the line turns orange and names spell:99999999.
+6. Type /castsequence [nochanneling] reset=target Rejuvenation, NULL and click Make Durable: Rejuvenation becomes {{spell:774}}; the options, reset= and NULL are unchanged; chat says 1 name was changed.
+7. A /use line is left alone by Make Durable.
+8. With /wise perpress line on, a tokenized macro still casts (the per-press text is expanded too).
+9. With a non-English client available, the real test: write the macro on one, log in on the other, and confirm it still casts." type="string"/>
+            <KeyValue key="action" value="local R = Wise.Retoken; print(&apos;Retoken loaded:&apos;, R and &apos;yes&apos; or &apos;NO&apos;); if not R then return end; print(&apos;expands to:&apos;, Wise:ExpandMacroTokens(&apos;/cast {{spell:774}}&apos;)); local t, n = R:Tokenize(&apos;/castsequence [nochanneling] reset=target Rejuvenation, NULL&apos;); print(&apos;Make Durable on a castsequence:&apos;, n, t); print(&apos;old editor helper gone:&apos;, Wise.ResolveAndColorMacro == nil and &apos;yes&apos; or &apos;NO&apos;)" type="string"/>
+            <KeyValue key="clearAction" value="" type="string"/>
+        </KeyValues>
+    </Frame>
 </Ui>

@@ -300,6 +300,8 @@ function Wise:GetMacroSaveProblem(macroText, mode)
 	if type(macroText) ~= "string" then
 		return nil
 	end
+	-- Judge what WoW receives: {{spell:id}} tokens expanded (core/Retoken.lua).
+	macroText = Wise:ExpandMacroTokens(macroText)
 	mode = mode or PerPressMode()
 	local len = string.len(macroText)
 	if mode == "line" then
@@ -760,9 +762,11 @@ function Wise:CreateMacroEditor(panel, action, y)
 	-- whole macro.
 	local function UpdateCharCount(text)
 		local m = PerPressMode()
-		local count = string.len(text or "")
+		-- Count what WoW receives: {{spell:id}} tokens expanded.
+		local sent = Wise:ExpandMacroTokens(text or "")
+		local count = string.len(sent)
 		if m == "line" then
-			count = Wise:GetLongestMacroLine(text)
+			count = Wise:GetLongestMacroLine(sent)
 			charCount:SetText("longest line " .. count .. "/" .. MACRO_TEXT_LIMIT)
 		else
 			charCount:SetText(count .. "/" .. MACRO_TEXT_LIMIT)
@@ -788,59 +792,14 @@ function Wise:CreateMacroEditor(panel, action, y)
 		return text
 	end
 
-	-- Helper: Resolve {{spell:ID}} and Highlight known spells
-	function Wise:ResolveAndColorMacro(text)
-		if not text then
-			return ""
-		end
-
-		-- 1. Resolve {{spell:ID}} tags
-		text = text:gsub("{{spell:(%d+)}}", function(idStr)
-			local id = tonumber(idStr)
-			local name = nil
-			local valid = false
-
-			if C_Spell.DoesSpellExist(id) then
-				name = C_Spell.GetSpellName(id)
-				valid = true
-			elseif C_Item.GetItemInfo(id) then
-				name = C_Item.GetItemInfo(id)
-				valid = true
-			end
-
-			if valid and name then
-				-- Valid: Blue
-				return "|cff00ccff" .. name .. "|r"
-			else
-				-- Invalid: Red
-				return "|cffff0000Unknown(" .. idStr .. ")|r"
-			end
-		end)
-
-		-- 2. Highlight existing spell names in /cast commands?
-		-- This is complex because we don't know for sure what is a spell name vs macro condition
-		-- Simple approach: Look for lines starting with /cast or /use
-		-- And try to verify the last token?
-		-- Regex for basic match: (/cast%s+)(.*)
-		-- We won't auto-color user typed text continuously as it interferes with typing (color codes inserted while typing = mess)
-		-- We only do the {{spell:ID}} resolution which is a distinct replacement action.
-
-		return text
-	end
-
 	editBox:SetScript("OnTextChanged", function(self, isUserInput)
 		local rawText = self:GetText()
 
-		-- Check for resolution triggers (only resolve tags, don't force color on everything constantly)
-		if rawText:find("{{spell:%d+}}") then
-			local resolved = Wise:ResolveAndColorMacro(rawText)
-			if resolved ~= rawText then
-				-- Update text and keep cursor?
-				-- Since this usually happens on paste, cursor behavior is less critical
-				self:SetText(resolved)
-				rawText = resolved -- proceed with resolved text
-			end
-		end
+		-- Tokens are NOT expanded here. An earlier version swapped {{spell:ID}}
+		-- for the coloured name and saved the result, so a token was replaced by
+		-- the localized name the moment it was typed or pasted, defeating it.
+		-- Stored text keeps its tokens; they are expanded on read
+		-- (core/Retoken.lua).
 
 		-- Clean text for storage
 		local cleanText = Wise:StripMacroColors(rawText)
@@ -872,16 +831,12 @@ function Wise:CreateMacroEditor(panel, action, y)
 		end
 	end)
 
-	-- Initial Update (Apply initial resolution/coloring)
+	-- Initial update: show the stored text AS STORED, tokens included. This used
+	-- to expand tokens and write the result back, so merely opening the editor
+	-- on a tokenized macro destroyed its tokens.
 	local initialText = action.macroText or ""
-	local resolvedInitial = Wise:ResolveAndColorMacro(initialText)
-	editBox:SetText(resolvedInitial)
-	local cleanInitial = Wise:StripMacroColors(resolvedInitial)
-	local initialProblem = UpdateCharCount(cleanInitial)
-	if initialText ~= resolvedInitial and not initialProblem then
-		-- Update saved state if resolution happened immediately (e.g. legacy data)
-		Wise:SetMacroText(action, cleanInitial)
-	end
+	editBox:SetText(initialText)
+	UpdateCharCount(initialText)
 
 	editBox:SetScript("OnCursorChanged", function(self, x, y, w, h)
 		-- Handle scrolling
@@ -894,6 +849,94 @@ function Wise:CreateMacroEditor(panel, action, y)
 	table.insert(panel.controls, bg) -- Add bg to controls to hide it later
 
 	y = y - 160
+
+	-- ── Durable tokens (core/Retoken.lua) ───────────────────────────────────
+	--
+	-- The box shows {{spell:id}} tokens raw, so this line says what they turn
+	-- into on this character. Without it a mistyped id looks the same as a
+	-- working one.
+	local tokenStatus = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	tokenStatus:SetPoint("TOPLEFT", 10, y)
+	tokenStatus:SetWidth(260)
+	tokenStatus:SetJustifyH("LEFT")
+	tokenStatus:SetWordWrap(true)
+	table.insert(panel.controls, tokenStatus)
+
+	local function UpdateTokenStatus()
+		local R = Wise.Retoken
+		local text = Wise:StripMacroColors(editBox:GetText())
+		if not R or not R:HasTokens(text) then
+			tokenStatus:SetText("")
+			return
+		end
+		local expanded, _, unresolved = R:Expand(text)
+		if unresolved > 0 then
+			-- Name the ones that don't resolve: a typo and a spell this character
+			-- doesn't have look the same, and the id is the only way to tell.
+			local missing = {}
+			for _, entry in ipairs(R:Inspect(text)) do
+				if not entry.resolved then
+					missing[#missing + 1] = entry.kind .. ":" .. entry.arg
+				end
+			end
+			tokenStatus:SetText(
+				string.format("|cffff8800Not found on this character:|r %s", table.concat(missing, ", "))
+			)
+		else
+			tokenStatus:SetText("|cff00ccffResolves to:|r " .. (expanded:gsub("\n", " | ")))
+		end
+	end
+	UpdateTokenStatus()
+	y = y - 34
+
+	-- Converts typed spell names to tokens. Only runs when clicked.
+	local tokenBtn = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+	tokenBtn:SetSize(150, 22)
+	tokenBtn:SetPoint("TOPLEFT", 10, y)
+	tokenBtn:SetText("Make Durable")
+	tokenBtn:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+		GameTooltip:AddLine("Make Durable")
+		GameTooltip:AddLine(
+			"Replaces spell names in /cast, /castsequence, /castrandom and #showtooltip lines"
+				.. " with {{spell:id}}, so the macro keeps working in another language"
+				.. " and when Blizzard changes a spell's ID.",
+			1,
+			1,
+			1,
+			true
+		)
+		GameTooltip:AddLine(" ")
+		GameTooltip:AddLine("/use lines are left alone: many items share a name with a spell,", 1, 0.82, 0, true)
+		GameTooltip:AddLine("so converting them could pick the wrong one.", 1, 0.82, 0, true)
+		GameTooltip:Show()
+	end)
+	tokenBtn:SetScript("OnLeave", function()
+		GameTooltip:Hide()
+	end)
+	tokenBtn:SetScript("OnClick", function()
+		local R = Wise.Retoken
+		if not R then
+			return
+		end
+		local converted, count = R:Tokenize(Wise:StripMacroColors(editBox:GetText()))
+		if count > 0 then
+			-- Through OnTextChanged, so the same save check applies as for typing:
+			-- text it refuses stays in the box, unsaved, with the red notice.
+			editBox:SetText(converted)
+			print(string.format("|cff33ff99Wise|r: changed %d spell name(s) to {{spell:id}}.", count))
+		else
+			print("|cff33ff99Wise|r: no spell names this character knows were found to change.")
+		end
+	end)
+	table.insert(panel.controls, tokenBtn)
+
+	-- Keep the preview in step with typing.
+	editBox:HookScript("OnTextChanged", function()
+		UpdateTokenStatus()
+	end)
+
+	y = y - 30
 
 	return y
 end

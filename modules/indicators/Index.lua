@@ -159,7 +159,7 @@ local function StateEntry(state)
 		end
 	end
 	if next(rulesByName) and type(state.macroText) == "string" then
-		local lower = state.macroText:lower()
+		local lower = Wise:ExpandMacroTokens(state.macroText):lower()
 		for nameLower, entry in pairs(rulesByName) do
 			if lower:find(nameLower, 1, true) then
 				return entry
@@ -185,7 +185,7 @@ local function ButtonEntry(meta)
 				return e
 			end
 		end
-		local mt = meta.actionData and meta.actionData.macroText
+		local mt = meta.actionData and Wise:ExpandMacroTokens(meta.actionData.macroText)
 		if mt then
 			local lower = mt:lower()
 			for nameLower, entry in pairs(rulesByName) do

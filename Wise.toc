@@ -53,6 +53,7 @@ core\Filters.lua
 core\Polyfill.lua
 core\Compat121.lua
 core\Text.lua
+core\Retoken.lua
 core\Bindings.lua
 core\Dispatcher.lua
 
