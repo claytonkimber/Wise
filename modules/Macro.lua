@@ -257,24 +257,43 @@ function Wise:FindMacroOptionProblems(macroText)
 end
 
 -- The per-press mode that decides how long a macro may be
--- (modules/MacroPerPress.lua): "off", "mod" or "line".
+-- (modules/MacroPerPress.lua): "off", "mod", "line" or "auto".
 local function PerPressMode()
 	return (Wise.PerPress and Wise.PerPress.GetMode()) or "off"
 end
 
--- Mod mode's combinations (PerPress.COMBOS keys) in the order a problem is
--- reported, with their names for the editor.
-local MOD_COMBO_ORDER = { "n", "s", "c", "a", "cs", "as", "ac", "acs" }
-local MOD_COMBO_NAMES = {
-	n = "no modifier",
-	s = "Shift",
-	c = "Ctrl",
-	a = "Alt",
-	cs = "Ctrl+Shift",
-	as = "Alt+Shift",
-	ac = "Alt+Ctrl",
-	acs = "Alt+Ctrl+Shift",
-}
+-- How auto mode sends a macro over 255 characters (PerPress.ComboPlan), as
+-- lists of combination names: byLine (checked line by line on every press)
+-- and neither (over 255 even line by line), plus the largest always-kept size
+-- among the neither ones, and allByLine when byLine holds every combination.
+-- nil when the macro fits or per-press is missing.
+function Wise:GetAutoModeSummary(text)
+	local PP = Wise.PerPress
+	if not PP or type(text) ~= "string" or string.len(text) <= MACRO_TEXT_LIMIT then
+		return nil
+	end
+	local plan = PP.ComboPlan(text)
+	local summary = { byLine = {}, neither = {}, sure = 0 }
+	for _, key in ipairs(PP.COMBO_ORDER) do
+		local p = plan[key]
+		if p.how == "neither" then
+			summary.neither[#summary.neither + 1] = PP.COMBO_NAMES[key]
+			summary.sure = math.max(summary.sure, p.sure)
+		elseif p.how == "line" then
+			summary.byLine[#summary.byLine + 1] = PP.COMBO_NAMES[key]
+		end
+	end
+	summary.allByLine = (#summary.byLine == #PP.COMBO_ORDER)
+	return summary
+end
+
+-- "Shift, Alt+Ctrl" or, past three, "5 key combinations".
+local function ComboList(names)
+	if #names > 3 then
+		return #names .. " key combinations"
+	end
+	return table.concat(names, ", ")
+end
 
 -- Length and editor line number of a macro's longest line that WoW runs.
 -- "#" lines are skipped: the client does not send them, and per-press line
@@ -293,9 +312,12 @@ end
 
 -- Why a macro body must not be saved, as one readable sentence, or nil when it
 -- is fine. Over-length and option problems both mean the client would not run
--- the macro as written. In per-press line mode the whole macro may pass 255,
--- because each press sends only the lines whose conditions apply; then only a
--- single line over 255 is a problem. mode defaults to the current one.
+-- the macro as written. In per-press line and auto modes the whole macro may
+-- pass 255, because each press sends only the lines that apply; then only a
+-- single line over 255 is a problem (auto mode goes line by line for any
+-- combination over 255, and that line is in one). A combination that fits
+-- neither way is a warning, not a refusal (GetAutoModeSummary). mode defaults
+-- to the current one.
 function Wise:GetMacroSaveProblem(macroText, mode)
 	if type(macroText) ~= "string" then
 		return nil
@@ -304,14 +326,15 @@ function Wise:GetMacroSaveProblem(macroText, mode)
 	macroText = Wise:ExpandMacroTokens(macroText)
 	mode = mode or PerPressMode()
 	local len = string.len(macroText)
-	if mode == "line" then
+	if mode == "line" or mode == "auto" then
 		local longest, at = Wise:GetLongestMacroLine(macroText)
 		if longest > MACRO_TEXT_LIMIT then
 			return string.format(
-				"line %d is %d/%d characters. Line mode sends whole lines, so each line must be %d or fewer.",
+				"line %d is %d/%d characters. %s, so each line must be %d or fewer.",
 				at,
 				longest,
 				MACRO_TEXT_LIMIT,
+				(mode == "auto") and "Auto mode may send it line by line" or "Line mode sends whole lines",
 				MACRO_TEXT_LIMIT
 			)
 		end
@@ -319,20 +342,13 @@ function Wise:GetMacroSaveProblem(macroText, mode)
 		-- Mod mode sends, per modifier combination, the lines that combination
 		-- can use; each of those texts must fit.
 		local PP = Wise.PerPress
-		local lines = PP.Lines(macroText)
-		for _, key in ipairs(MOD_COMBO_ORDER) do
-			local size, count = 0, 0
-			for _, line in ipairs(lines) do
-				if PP.LinePossible(line, PP.COMBOS[key]) then
-					size = size + string.len(line) + ((count > 0) and 1 or 0)
-					count = count + 1
-				end
-			end
-			if size > MACRO_TEXT_LIMIT then
+		local plan = PP.ComboPlan(macroText)
+		for _, key in ipairs(PP.COMBO_ORDER) do
+			if plan[key].size > MACRO_TEXT_LIMIT then
 				return string.format(
 					"with %s the macro is %d/%d characters. Mod mode gives each modifier combination 255.",
-					MOD_COMBO_NAMES[key],
-					size,
+					PP.COMBO_NAMES[key],
+					plan[key].size,
 					MACRO_TEXT_LIMIT
 				)
 			end
@@ -493,19 +509,38 @@ function Wise:FitMacroTextForButton(text)
 	warnedTrim[key], warnedTrim[text] = true, true
 
 	local mode = PerPressMode()
-	-- Line mode replaces this fitted text on every press with the lines whose
-	-- conditions apply (MacroPerPress.lua), so nothing is left out up front.
-	-- Say where the long macro is and that it is checked per press, and record
-	-- no trim. A line over 255 is still cut, so that case falls through.
-	if mode == "line" and Wise:GetLongestMacroLine(text) <= MACRO_TEXT_LIMIT then
-		print(
-			string.format(
-				"|cff00ccffWise|r: the macro in %s is %d characters. Line mode checks its conditions on every press and sends only the lines that apply (each line up to %d).",
-				where or "a slot",
-				string.len(text),
+	-- Line and auto modes replace this fitted text on every press
+	-- (MacroPerPress.lua), so nothing is left out up front. Say where the long
+	-- macro is and how it is sent, and record no trim. A line over 255 is still
+	-- cut, so that case falls through.
+	if (mode == "line" or mode == "auto") and Wise:GetLongestMacroLine(text) <= MACRO_TEXT_LIMIT then
+		local how
+		local summary = (mode == "auto") and Wise:GetAutoModeSummary(text)
+		if not summary then
+			how = string.format(
+				"Line mode checks its conditions on every press and sends only the lines that apply (each line up to %d).",
 				MACRO_TEXT_LIMIT
 			)
-		)
+		elseif #summary.neither > 0 then
+			how = string.format(
+				"Auto mode: with %s, even the lines that always apply come to %d, so those presses leave something out (a red X shows when they do).",
+				table.concat(summary.neither, " or "),
+				summary.sure
+			)
+		elseif summary.allByLine then
+			how = string.format(
+				"Auto mode checks its conditions line by line on every press: it is over %d with every Shift/Ctrl/Alt combination.",
+				MACRO_TEXT_LIMIT
+			)
+		elseif #summary.byLine > 0 then
+			how = string.format(
+				"Auto mode sends it by modifier, and checks the conditions line by line on every press with %s.",
+				table.concat(summary.byLine, ", ")
+			)
+		else
+			how = string.format("Auto mode sends it by modifier: each Shift/Ctrl/Alt combination fits in %d.", MACRO_TEXT_LIMIT)
+		end
+		print(string.format("|cff00ccffWise|r: the macro in %s is %d characters. %s", where or "a slot", string.len(text), how))
 		return fitted
 	end
 
@@ -654,6 +689,10 @@ function Wise:CreateMacroEditor(panel, action, y)
 		modeHint:SetText(
 			"Line mode: each line, conditions included, can be up to 255 characters. Wise checks the conditions on every press and sends only the lines that apply."
 		)
+	elseif mode == "auto" then
+		modeHint:SetText(
+			"Auto mode: each Shift/Ctrl/Alt combination gets its own 255 characters. One that needs more is checked line by line on every press, so each line can be up to 255."
+		)
 	elseif mode == "mod" then
 		modeHint:SetText("Mod mode: each Shift/Ctrl/Alt combination gets its own 255 characters.")
 	else
@@ -751,21 +790,44 @@ function Wise:CreateMacroEditor(panel, action, y)
 			-- Not a problem in line mode, but say the total and how it is sent.
 			cmdWarning:SetTextColor(0.5, 0.8, 1)
 			cmdWarning:SetText(string.len(text) .. " in all, sent line by line")
+		elseif PerPressMode() == "auto" and string.len(text or "") > MACRO_TEXT_LIMIT then
+			-- Saves either way; orange when some combination fits neither way.
+			local summary = Wise:GetAutoModeSummary(text)
+			if summary and #summary.neither > 0 then
+				cmdWarning:SetTextColor(1, 0.5, 0)
+				cmdWarning:SetText(
+					string.format(
+						"%s: %d/%d even line by line, so something is left out",
+						ComboList(summary.neither),
+						summary.sure,
+						MACRO_TEXT_LIMIT
+					)
+				)
+			else
+				cmdWarning:SetTextColor(0.5, 0.8, 1)
+				if summary and summary.allByLine then
+					cmdWarning:SetText(string.len(text) .. " in all, sent line by line")
+				elseif summary and #summary.byLine > 0 then
+					cmdWarning:SetText(string.format("%d in all; %s line by line", string.len(text), ComboList(summary.byLine)))
+				else
+					cmdWarning:SetText(string.len(text) .. " in all, sent by modifier")
+				end
+			end
 		else
 			cmdWarning:SetText("")
 		end
 		return nil
 	end
 
-	-- Returns the blocking problem, if any (see UpdateCommandWarning). Line mode
-	-- counts the longest line, the thing that has to fit; other modes count the
-	-- whole macro.
+	-- Returns the blocking problem, if any (see UpdateCommandWarning). Line and
+	-- auto modes count the longest line, the thing that has to fit; other modes
+	-- count the whole macro.
 	local function UpdateCharCount(text)
 		local m = PerPressMode()
 		-- Count what WoW receives: {{spell:id}} tokens expanded.
 		local sent = Wise:ExpandMacroTokens(text or "")
 		local count = string.len(sent)
-		if m == "line" then
+		if m == "line" or m == "auto" then
 			count = Wise:GetLongestMacroLine(sent)
 			charCount:SetText("longest line " .. count .. "/" .. MACRO_TEXT_LIMIT)
 		else

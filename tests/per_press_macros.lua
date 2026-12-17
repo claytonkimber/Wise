@@ -93,7 +93,9 @@ end)
 
 test("PerPress: the secure BLOCK runs restricted and matches the plain logic", function()
 	check(not Wise.PerPress.BLOCK:find("function", 1, true), "BLOCK uses the function keyword")
-	for _, mode in ipairs({ "line", "mod" }) do
+	-- Auto: MOUSE_DOWN is 259 characters with no modifier, so that press goes
+	-- line by line and matches line mode.
+	for _, mode in ipairs({ "line", "mod", "auto" }) do
 		local attrs = Wise.PerPress.BuildAttributes(MOUSE_DOWN, "s", mode)
 		local f = secureFrame(attrs)
 		SecureHandlerExecute(
@@ -108,7 +110,7 @@ test("PerPress: the secure BLOCK runs restricted and matches the plain logic", f
 		)
 		local got = f:GetAttribute("pp_result")
 		check(type(got) == "string" and #got <= 255, mode .. ": result " .. tostring(got and #got))
-		local want = (mode == "line") and expectedLineText(f, "s") or attrs.isa_pp_mv_s_n
+		local want = (mode == "mod") and attrs.isa_pp_mv_s_n or expectedLineText(f, "s")
 		check(got == want, mode .. ": secure result differs:\n" .. tostring(got) .. "\n--- expected ---\n" .. tostring(want))
 	end
 end)
@@ -322,6 +324,159 @@ test("Long macro notice in line mode records no trim", function()
 		check(#long > 255, "line notice test macro is not over 255 characters")
 		Wise:SetMacroFitContext("Line Notice Test", 1, nil)
 		Wise:FitMacroTextForButton(long)
+		Wise:SetMacroFitContext(nil)
+		assertEquals(nil, WiseDB.lastMacroTrim)
+	end)
+	Wise:SetMacroFitContext(nil)
+	WiseDB.lastMacroTrim, WiseDB.perPressMacros = savedTrim, savedMode
+	if not ok then
+		error(err, 0)
+	end
+end)
+
+-- ---------------------------------------------------------------------------
+-- Auto mode: by modifier where the combination fits, line by line where not
+-- ---------------------------------------------------------------------------
+
+-- Line 1 needs no modifier and line 2 always runs: 301 characters with no
+-- modifier (line by line), only line 2 with Shift (by modifier).
+local AUTO_MIX = "/cast [nomod,@mouseover,help] "
+	.. string.rep("a", 200)
+	.. "\n/run local wiseAutoFallback = "
+	.. string.rep("1", 40)
+
+-- A parse stub for a press with one combination held: every gate reads true
+-- and option strings match at their @mouseover clause.
+local function holding(key)
+	return function(s)
+		if s == Wise.PerPress.COMBO_PARSE then
+			return key
+		end
+		return allGatesMouseoverOnly(s)
+	end
+end
+
+local function runBlock(attrs)
+	local f = secureFrame(attrs)
+	SecureHandlerExecute(
+		f,
+		[[
+		local _rv_ref = self
+		local _pp_tag = "s"
+		local _pp_out = nil
+		]] .. Wise.PerPress.BLOCK .. [[
+		self:SetAttribute("pp_result", _pp_out)
+	]]
+	)
+	return f:GetAttribute("pp_result"), f
+end
+
+test("PerPress auto: each combination goes by modifier if it fits, else line by line", function()
+	local PP = Wise.PerPress
+	local plan = PP.ComboPlan(PP.TEST_MACRO)
+	assertEquals("mod", plan.n.how)
+	assertEquals("mod", plan.cs.how)
+	-- Each of the three lines has a [@player,mod:X] group, so all three apply on
+	-- every Alt+Ctrl+Shift press: 297 characters either way.
+	assertEquals("neither", plan.acs.how)
+	assertEquals(297, plan.acs.sure)
+	-- MOUSE_DOWN's [mod] lines also need a friend under the mouse: not certain.
+	assertEquals("line", PP.ComboPlan(MOUSE_DOWN).s.how)
+
+	local attrs, model = PP.BuildAttributes(PP.TEST_MACRO, "s", "auto")
+	assertEquals("auto", attrs.isa_pp_mode_s)
+	assertEquals("/cast [nomod,@player] Mark of the Wild", attrs.isa_pp_mv_s_n)
+	assertEquals(nil, attrs.isa_pp_mv_s_acs)
+	assertEquals(4, attrs.isa_pp_n_s)
+	check(model and model.modFits and model.modFits.cs and not model.modFits.acs, "auto model does not record which combinations fit")
+
+	-- Every combination fits: plain mod attributes, and no model to watch.
+	local fits = "/cast [mod:shift] " .. string.rep("a", 200) .. "\n/cast [nomod] " .. string.rep("b", 200)
+	local fitAttrs, fitModel = PP.BuildAttributes(fits, "s", "auto")
+	assertEquals("mod", fitAttrs.isa_pp_mode_s)
+	assertEquals(nil, fitModel)
+end)
+
+test("PerPress auto: the secure BLOCK uses the modifier text, or goes line by line without one", function()
+	local PP = Wise.PerPress
+	local attrs = PP.BuildAttributes(PP.TEST_MACRO, "s", "auto")
+	assertEquals("/cast [nomod,@player] Mark of the Wild", (runBlock(attrs)))
+
+	local mix = PP.BuildAttributes(AUTO_MIX, "s", "auto")
+	assertEquals("auto", mix.isa_pp_mode_s)
+	assertEquals(nil, mix.isa_pp_mv_s_n)
+	check(mix.isa_pp_mv_s_s and mix.isa_pp_mv_s_s:find("wiseAutoFallback", 1, true), "Shift should go by modifier")
+	-- No modifier in the sim: no modifier text, so line by line, where the
+	-- [@mouseover,help] line is skipped and the /run line is sent.
+	local got, f = runBlock(mix)
+	local want = expectedLineText(f, "s")
+	check(want:find("^/run local wiseAutoFallback"), "unexpected line-mode text: " .. tostring(want))
+	check(got == want, "secure auto result differs:\n" .. tostring(got) .. "\n--- expected ---\n" .. want)
+end)
+
+test("PerPress auto: the red X shows only when a press goes line by line and loses", function()
+	local PP = Wise.PerPress
+	local savedMode = WiseDB.perPressMacros
+	local btn = CreateFrame("Button", nil, UIParent)
+	btn:SetSize(30, 30)
+	btn.icon = btn:CreateTexture(nil, "ARTWORK")
+	btn.icon:SetAllPoints()
+	local ok, err = pcall(function()
+		WiseDB.perPressMacros = "auto"
+		local _, model = PP.BuildAttributes(PP.TEST_MACRO, "s", "auto")
+		btn._wisePerPress = { s = model }
+		-- Alt+Ctrl+Shift goes line by line and Wild Growth does not fit.
+		local lost, what = PP.UpdateIndicator(btn, holding("acs"))
+		assertEquals(3, lost)
+		assertEquals("Wild Growth", what)
+		check(btn.ppFailMark and btn.ppFailMark:IsShown(), "no red X for Alt+Ctrl+Shift")
+		-- Ctrl+Shift fits by modifier: nothing is lost even though every gate
+		-- reads true.
+		assertEquals(nil, (PP.UpdateIndicator(btn, holding("cs"))))
+		check(not btn.ppFailMark:IsShown(), "red X for a combination sent by modifier")
+		-- The real parse in the sim holds no modifier.
+		assertEquals(nil, (PP.UpdateIndicator(btn)))
+		WiseDB.perPressMacros = "off"
+		assertEquals(nil, (PP.UpdateIndicator(btn, holding("acs"))))
+		check(not btn.ppFailMark:IsShown(), "red X shown with per-press off")
+	end)
+	WiseDB.perPressMacros = savedMode
+	PP.Forget(btn)
+	btn:Hide()
+	if not ok then
+		error(err, 0)
+	end
+end)
+
+test("Macro save rule: auto mode saves a long macro and warns when a combination fits neither way", function()
+	local PP = Wise.PerPress
+	assertEquals(nil, Wise:GetMacroSaveProblem(PP.TEST_MACRO, "auto"))
+	local tooLong = "#showtooltip\n/cast Rejuvenation\n/run local x = '" .. string.rep("z", 280) .. "'"
+	local problem = Wise:GetMacroSaveProblem(tooLong, "auto")
+	check(problem and problem:find("line 3 is ", 1, true) and problem:find("Auto mode", 1, true), "long line not refused: " .. tostring(problem))
+
+	local summary = Wise:GetAutoModeSummary(PP.TEST_MACRO)
+	check(summary and #summary.neither == 1 and summary.neither[1] == "Alt+Ctrl+Shift", "Alt+Ctrl+Shift should fit neither way")
+	assertEquals(297, summary.sure)
+	assertEquals(0, #summary.byLine)
+	-- MOUSE_DOWN is over 255 with every combination (259 with none), and no
+	-- line of it is sure to apply: all eight go line by line.
+	local mouse = Wise:GetAutoModeSummary(MOUSE_DOWN)
+	assertEquals(0, #mouse.neither)
+	assertEquals(8, #mouse.byLine)
+	assertEquals("no modifier", mouse.byLine[1])
+	assertEquals(true, mouse.allByLine)
+	assertEquals(false, summary.allByLine)
+	assertEquals(nil, Wise:GetAutoModeSummary("/cast Rejuvenation"))
+end)
+
+test("Long macro notice in auto mode records no trim", function()
+	local savedTrim, savedMode = WiseDB.lastMacroTrim, WiseDB.perPressMacros
+	local ok, err = pcall(function()
+		WiseDB.lastMacroTrim = nil
+		WiseDB.perPressMacros = "auto"
+		Wise:SetMacroFitContext("Auto Notice Test", 1, nil)
+		Wise:FitMacroTextForButton(AUTO_MIX)
 		Wise:SetMacroFitContext(nil)
 		assertEquals(nil, WiseDB.lastMacroTrim)
 	end)
