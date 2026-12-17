@@ -313,29 +313,59 @@ end
 ---@param btn Button
 ---@param groupName string
 ---@param text string
+--
+--- Runs for every inactive button on every cooldown sweep (with "") and up to
+--- 10x/s per active button from the countdown ticker, so it skips whatever
+--- would not change:
+---   * clearing text that is already hidden returns before the 26-value settings
+---     lookup (the common case: most buttons are off cooldown most of the time);
+---   * position and font are re-applied only when the setting or the parent
+---     changes. The cache lives on the FontString (_wiseCd*); nothing else in
+---     Wise positions or styles btn.countdown, so it can't go stale. If that
+---     ever changes, clear fs._wiseCdPos there to force a re-apply;
+---   * SetText only when the text differs.
 function Wise:Text_UpdateCountdown(btn, groupName, text)
-	if not btn.countdown then
+	local fs = btn.countdown
+	if not fs then
 		-- Create it if missing (should be created in CreateFontStrings, but safe fallback)
 		local parent = btn._textOverlay or btn
-		btn.countdown = parent:CreateFontString(nil, "OVERLAY", "NumberFontNormalSmall")
+		fs = parent:CreateFontString(nil, "OVERLAY", "NumberFontNormalSmall")
+		btn.countdown = fs
+	end
+
+	local hasText = text and text ~= ""
+	if not hasText and not fs:IsShown() then
+		return
 	end
 
 	local _, _, fontPath, _, _, _, _, _, countdownTextSize, countdownTextPosition, _, _, _, _, _, showCountdownText =
 		Wise:GetGroupDisplaySettings(groupName)
 
 	if not showCountdownText then
-		btn.countdown:Hide()
+		fs:Hide()
 		return
 	end
 
 	local pos = countdownTextPosition or "CENTER"
-	Wise:Text_ApplyPosition(btn.countdown, pos)
-	btn.countdown:SetFont(fontPath, countdownTextSize, "OUTLINE")
+	local parent = fs:GetParent()
+	if
+		fs._wiseCdPos ~= pos
+		or fs._wiseCdFont ~= fontPath
+		or fs._wiseCdSize ~= countdownTextSize
+		or fs._wiseCdParent ~= parent
+	then
+		Wise:Text_ApplyPosition(fs, pos)
+		fs:SetFont(fontPath, countdownTextSize, "OUTLINE")
+		fs._wiseCdPos, fs._wiseCdFont, fs._wiseCdSize, fs._wiseCdParent = pos, fontPath, countdownTextSize, parent
+	end
 
-	if text and text ~= "" then
-		btn.countdown:SetText(text)
-		btn.countdown:Show()
+	if hasText then
+		if fs._wiseCdText ~= text then
+			fs:SetText(text)
+			fs._wiseCdText = text
+		end
+		fs:Show()
 	else
-		btn.countdown:Hide()
+		fs:Hide()
 	end
 end

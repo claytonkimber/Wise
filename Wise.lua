@@ -67,20 +67,58 @@ function Wise:GetOverrideSpellID(spellID)
 	-- return tainted numbers post-combat. tonumber(n) on a number is identity, so
 	-- we route through tostring→tonumber to force a fresh, untainted value that is
 	-- safe to use as a table key or in comparisons.
+	--
+	-- The round-trip builds a string, and this runs for every spell button on both
+	-- the cooldown and the usability sweeps. Most spells have no override, so the
+	-- result equals the input: return the caller's own (clean) spellID then, and
+	-- only pay for the strip when the override really differs. A secret result
+	-- can't be compared (or stringified), so it falls back to the input too.
+	local result
 	if C_Spell and C_Spell.GetOverrideSpell then
-		local ok, result = pcall(C_Spell.GetOverrideSpell, spellID)
-		if ok and result then
-			return tonumber(tostring(result)) or spellID
+		local ok
+		ok, result = pcall(C_Spell.GetOverrideSpell, spellID)
+		if not ok then
+			return spellID
 		end
-		return spellID
 	elseif FindSpellOverrideByID then
-		local result = FindSpellOverrideByID(spellID)
-		if result then
-			return tonumber(tostring(result)) or spellID
-		end
+		result = FindSpellOverrideByID(spellID)
+	else
 		return spellID
 	end
-	return spellID
+	if not result or (issecretvalue and issecretvalue(result)) or result == spellID then
+		return spellID
+	end
+	return tonumber(tostring(result)) or spellID
+end
+
+-- One-frame coalescer: returns a schedule() function. Any number of schedule()
+-- calls before the next frame run `fn` once (AGENTS.md Rule 12 #2).
+--
+-- Replaces the `pending` flag + `C_Timer.After(0, function() ... end)` shape on
+-- the hot combat paths, which allocated a closure AND a timer object on every
+-- burst -- several times a frame in combat. Here the frame's shown state IS the
+-- pending flag: Show() on a shown frame does nothing, and the OnUpdate hides
+-- the frame before running `fn`, so:
+--   * nothing runs and nothing is allocated while idle;
+--   * work scheduled from inside `fn` (or by something `fn` triggers) re-arms
+--     for the following frame instead of being lost;
+--   * if `fn` throws, the frame is already hidden, so the next schedule()
+--     still works -- an error can never wedge the coalescer.
+-- Like C_Timer, OnUpdate runs outside Blizzard's event dispatch, which is what
+-- keeps Wise's secret-number cooldown reads from tainting Blizzard's handlers.
+-- `profileName` labels the frame for the /wise cpu probe. The frame is returned
+-- second so tests can drive its OnUpdate (the sim doesn't run OnUpdate itself).
+function Wise.CreateCoalescer(fn, profileName)
+	local f = CreateFrame("Frame")
+	f:Hide()
+	f._wiseProfileName = profileName
+	f:SetScript("OnUpdate", function(self)
+		self:Hide()
+		fn()
+	end)
+	return function()
+		f:Show()
+	end, f
 end
 
 function Wise:GetCastableMacroSpellName(spellID, fallbackName)

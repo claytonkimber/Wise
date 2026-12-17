@@ -7056,6 +7056,85 @@ end
 
 -- Cooldown Update Functions
 
+-- Hoisted bodies for UpdateButtonCooldown's protected reads. That function runs
+-- for every button on every cooldown sweep, and each `pcall(function() ... end)`
+-- it used to contain allocated a fresh closure (plus its upvalues) per call --
+-- the dominant remaining source of combat garbage. pcall(f, a, b, ...) forwards
+-- arguments natively and allocates nothing, so every body here takes its inputs
+-- as parameters instead of capturing them. Any of them may receive secret
+-- numbers in combat; a throw is the caller's "unknown" signal, exactly as
+-- before.
+
+-- Strip taint from a cooldown pair; unknown (secret/unreadable) renders as no
+-- cooldown. See the comment at its call sites in UpdateButtonCooldown.
+local function stripCooldown(start, duration)
+	local s = CleanSecretNumber(start)
+	local d = CleanSecretNumber(duration)
+	return s or 0, d or 0
+end
+
+local function isPositive(d)
+	return d > 0
+end
+
+-- Aura timer -> cooldown (start, duration).
+local function auraStartDuration(expirationTime, duration)
+	return expirationTime - duration, duration
+end
+
+-- Is a numeric cooldown just the global cooldown?
+local function isGCDLength(start, duration, gcdDuration)
+	return start > 0
+		and duration > 0
+		and gcdDuration
+		and gcdDuration > 0
+		and math.abs(duration - gcdDuration) < 0.1
+end
+
+-- Is a numeric cooldown still running at `now`?
+local function cooldownRunning(start, duration, now)
+	return (start and start > 0) and (duration and duration > 0) and (now < (start + duration))
+end
+
+local function legacyCacheEquals(cache, start, duration, reverse)
+	return cache and cache.start == start and cache.duration == duration and cache.reverse == reverse
+end
+
+local function setLegacyCD(cdFrame, start, duration, reverse)
+	if cdFrame.SetReverse then
+		cdFrame:SetReverse(reverse == true)
+	end
+	cdFrame:SetCooldown(start, duration)
+end
+
+-- Legacy numeric path (action slots, items, misc): skip an unchanged tuple,
+-- otherwise apply it; if SetCooldown rejects the values, clear the swipe.
+-- storeCDCache reuses the frame's cache table instead of allocating one.
+local function applyLegacyCD(cdFrame, start, duration, reverse)
+	local okC, unchanged = pcall(legacyCacheEquals, cdFrame._wiseLastCD, start, duration, reverse)
+	if okC and unchanged then
+		return
+	end
+	if pcall(setLegacyCD, cdFrame, start, duration, reverse) then
+		storeCDCache(cdFrame, start, duration, reverse, "legacy")
+	else
+		cdFrame:SetCooldown(0, 0)
+		storeCDCache(cdFrame, 0, 0, false, "clear")
+	end
+end
+
+-- Player buff on the button's spell, by ID then by name. nil when absent.
+local function findPlayerAura(scanSpellID)
+	local aura = C_UnitAuras.GetPlayerAuraBySpellID(scanSpellID)
+	if not aura then
+		local spellName = C_Spell.GetSpellName(scanSpellID)
+		if spellName then
+			aura = C_UnitAuras.GetAuraDataBySpellName("player", spellName)
+		end
+	end
+	return aura
+end
+
 function Wise:UpdateButtonCooldown(btn)
 	if not btn or not btn.cooldown then
 		return
@@ -7108,12 +7187,7 @@ function Wise:UpdateButtonCooldown(btn)
 	-- secret. nil means "unknown", not "zero" — but the only consumer here is the
 	-- cooldown swipe, where an unknown cooldown must render as "no swipe", so we
 	-- collapse to 0 deliberately and visibly rather than by silent coercion.
-	local function stripCooldown(start, duration)
-		local s = CleanSecretNumber(start)
-		local d = CleanSecretNumber(duration)
-		-- Unknown (secret/unreadable) → render no cooldown.
-		return s or 0, d or 0
-	end
+	-- (stripCooldown itself is hoisted to file scope above this function.)
 
 	-- Apply cooldown swipe direction (default: non-reversed). Overlays below
 	-- may override this before calling SetCooldown with their own direction.
@@ -7317,13 +7391,8 @@ function Wise:UpdateButtonCooldown(btn)
 				end
 			end
 
-			local s = pcall(function()
-				if start > 0 and duration > 0 and gcdDuration and gcdDuration > 0 then
-					if math.abs(duration - gcdDuration) < 0.1 then
-						isGCD = true
-					end
-				end
-			end)
+			local gcdOk, gcdMatch = pcall(isGCDLength, start, duration, gcdDuration)
+			isGCD = gcdOk and gcdMatch == true
 
 			if isGCD and not showGCD then
 				start = 0
@@ -7339,53 +7408,10 @@ function Wise:UpdateButtonCooldown(btn)
 				end
 			end
 
-			local cache = btn.cooldown._wiseLastCD
-			local okC, unchanged = pcall(function()
-				return cache
-					and cache.start == start
-					and cache.duration == duration
-					and cache.reverse == cooldownSwipeReverse
-			end)
-			if not (okC and unchanged) then
-				local cdOk = pcall(function()
-					if btn.cooldown.SetReverse then
-						btn.cooldown:SetReverse(cooldownSwipeReverse == true)
-					end
-					btn.cooldown:SetCooldown(start, duration)
-				end)
-				if cdOk then
-					btn.cooldown._wiseLastCD =
-						{ start = start, duration = duration, reverse = cooldownSwipeReverse, source = "legacy" }
-				else
-					btn.cooldown:SetCooldown(0, 0)
-					btn.cooldown._wiseLastCD = { start = 0, duration = 0, reverse = false, source = "clear" }
-				end
-			end
+			applyLegacyCD(btn.cooldown, start, duration, cooldownSwipeReverse)
 
 			if visualClone and visualClone.cooldown then
-				local vCache = visualClone.cooldown._wiseLastCD
-				local okV, vUnchanged = pcall(function()
-					return vCache
-						and vCache.start == start
-						and vCache.duration == duration
-						and vCache.reverse == cooldownSwipeReverse
-				end)
-				if not (okV and vUnchanged) then
-					local cloneOk = pcall(function()
-						if visualClone.cooldown.SetReverse then
-							visualClone.cooldown:SetReverse(cooldownSwipeReverse == true)
-						end
-						visualClone.cooldown:SetCooldown(start, duration)
-					end)
-					if cloneOk then
-						visualClone.cooldown._wiseLastCD =
-							{ start = start, duration = duration, reverse = cooldownSwipeReverse, source = "legacy" }
-					else
-						visualClone.cooldown:SetCooldown(0, 0)
-						visualClone.cooldown._wiseLastCD =
-							{ start = 0, duration = 0, reverse = false, source = "clear" }
-					end
-				end
+				applyLegacyCD(visualClone.cooldown, start, duration, cooldownSwipeReverse)
 				visualClone.cooldown:Show()
 			end
 		end
@@ -7402,20 +7428,16 @@ function Wise:UpdateButtonCooldown(btn)
 		scanSpellID = itemSpellID
 	end
 
+	-- One aura lookup per sweep: the buff overlay and the stack-count pickup
+	-- below used to query the same aura twice (ID, then name fallback).
+	local playerAura, playerAuraLooked = nil, false
 	if showBuffs and scanSpellID then
-		local aura = C_UnitAuras.GetPlayerAuraBySpellID(scanSpellID)
-		if not aura then
-			local spellName = C_Spell.GetSpellName(scanSpellID)
-			if spellName then
-				aura = C_UnitAuras.GetAuraDataBySpellName("player", spellName)
-			end
-		end
+		local aura = findPlayerAura(scanSpellID)
+		playerAura, playerAuraLooked = aura, true
 
 		if aura and aura.expirationTime and aura.duration then
 			local isValidDur = false
-			local s1, res = pcall(function(d)
-				return d > 0
-			end, aura.duration)
+			local s1, res = pcall(isPositive, aura.duration)
 			if s1 then
 				isValidDur = res
 			else
@@ -7423,9 +7445,7 @@ function Wise:UpdateButtonCooldown(btn)
 			end
 
 			if isValidDur then
-				local s2, calcStart, calcDuration = pcall(function(e, d)
-					return e - d, d
-				end, aura.expirationTime, aura.duration)
+				local s2, calcStart, calcDuration = pcall(auraStartDuration, aura.expirationTime, aura.duration)
 				if s2 then
 					start = calcStart
 					duration = calcDuration
@@ -7448,12 +7468,9 @@ function Wise:UpdateButtonCooldown(btn)
 
 	-- Pick up stack count even when buff swipe overlay is off
 	if buffStacks == 0 and scanSpellID then
-		local aura = C_UnitAuras.GetPlayerAuraBySpellID(scanSpellID)
-		if not aura then
-			local spellName = C_Spell.GetSpellName(scanSpellID)
-			if spellName then
-				aura = C_UnitAuras.GetAuraDataBySpellName("player", spellName)
-			end
+		local aura = playerAura
+		if not playerAuraLooked then
+			aura = findPlayerAura(scanSpellID)
 		end
 		if aura then
 			buffStacks = aura.applications or aura.charges or 0
@@ -7476,9 +7493,7 @@ function Wise:UpdateButtonCooldown(btn)
 
 		if debuffAura and debuffAura.expirationTime and debuffAura.duration then
 			local isValidDur = false
-			local s1, res = pcall(function(d)
-				return d > 0
-			end, debuffAura.duration)
+			local s1, res = pcall(isPositive, debuffAura.duration)
 			if s1 then
 				isValidDur = res
 			else
@@ -7486,9 +7501,8 @@ function Wise:UpdateButtonCooldown(btn)
 			end
 
 			if isValidDur then
-				local s2, calcStart, calcDuration = pcall(function(e, d)
-					return e - d, d
-				end, debuffAura.expirationTime, debuffAura.duration)
+				local s2, calcStart, calcDuration =
+					pcall(auraStartDuration, debuffAura.expirationTime, debuffAura.duration)
 				if s2 then
 					start = calcStart
 					duration = calcDuration
@@ -7537,17 +7551,13 @@ function Wise:UpdateButtonCooldown(btn)
 	if usedDurationObject and not isBuffActive and not isDebuffActive then
 		isActive = btn.cooldown:IsShown()
 		if not isActive then
-			local s, r = pcall(function()
-				return (start and start > 0) and (duration and duration > 0) and (GetTime() < (start + duration))
-			end)
+			local s, r = pcall(cooldownRunning, start, duration, GetTime())
 			if s and r then
 				isActive = true
 			end
 		end
 	else
-		local s, r = pcall(function()
-			return (start and start > 0) and (duration and duration > 0) and (GetTime() < (start + duration))
-		end)
+		local s, r = pcall(cooldownRunning, start, duration, GetTime())
 		if s then
 			isActive = r
 		end
@@ -8355,43 +8365,29 @@ eventFrame:RegisterEvent("ACTIONBAR_UPDATE_STATE")
 -- combat; touching them in an addon event handler taints the execution
 -- context, which then prevents Blizzard's ActionButton_UpdateCooldown from
 -- calling SetCooldown with those same secret values. By deferring to the
--- next frame via C_Timer.After(0, ...), Wise's cooldown work runs outside
--- the Blizzard event dispatch chain and cannot propagate taint.
-local pendingCooldownUpdate = false
-local pendingChargeUpdate = false
-scheduleCooldownUpdate = function()
-	if not pendingCooldownUpdate then
-		pendingCooldownUpdate = true
-		C_Timer.After(0, function()
-			pendingCooldownUpdate = false
-			Wise:UpdateAllCooldowns()
-		end)
-	end
-end
-local function scheduleChargeUpdate()
-	if not pendingChargeUpdate then
-		pendingChargeUpdate = true
-		C_Timer.After(0, function()
-			pendingChargeUpdate = false
-			Wise:UpdateAllCharges()
-		end)
-	end
-end
+-- frame through Wise.CreateCoalescer (a self-hiding OnUpdate, see Wise.lua),
+-- Wise's cooldown work runs outside the Blizzard event dispatch chain and
+-- cannot propagate taint.
+scheduleCooldownUpdate = Wise.CreateCoalescer(function()
+	Wise:UpdateAllCooldowns()
+end, "CoalesceCooldowns")
+local scheduleChargeUpdate = Wise.CreateCoalescer(function()
+	Wise:UpdateAllCharges()
+end, "CoalesceCharges")
 -- Usability/glow refresh is driven by UNIT_AURA (player+target), which fires many
 -- times per second in combat, plus SPELL_UPDATE_USABLE and the glow show/hide
 -- events. Running the full all-button usability+glow pass synchronously per event
 -- is wasted churn (and was re-triggering the proc glow every aura tick). Coalesce
 -- a burst into a single deferred pass (Rule 12 #2), same pattern as cooldowns.
-local pendingUsabilityUpdate = false
-local function scheduleUsabilityUpdate()
-	if not pendingUsabilityUpdate then
-		pendingUsabilityUpdate = true
-		C_Timer.After(0, function()
-			pendingUsabilityUpdate = false
-			Wise:UpdateAllUsability()
-		end)
-	end
-end
+local scheduleUsabilityUpdate = Wise.CreateCoalescer(function()
+	Wise:UpdateAllUsability()
+end, "CoalesceUsability")
+-- Checked/active state (forms, auras that light a button). Player UNIT_AURA is
+-- the most frequent combat event, and this used to run the full all-button
+-- state pass synchronously on every one of them.
+local scheduleStateUpdate = Wise.CreateCoalescer(function()
+	Wise:UpdateAllStates()
+end, "CoalesceStates")
 
 eventFrame:SetScript("OnEvent", function(self, event, unit)
 	if event == "UNIT_AURA" then
@@ -8407,7 +8403,7 @@ eventFrame:SetScript("OnEvent", function(self, event, unit)
 			scheduleUsabilityUpdate()
 		end
 		if unit == "player" then
-			Wise:UpdateAllStates()
+			scheduleStateUpdate()
 		end
 	elseif event == "PLAYER_TARGET_CHANGED" then
 		scheduleUsabilityUpdate()
@@ -8420,7 +8416,7 @@ eventFrame:SetScript("OnEvent", function(self, event, unit)
 	elseif event == "SPELL_ACTIVATION_OVERLAY_GLOW_SHOW" or event == "SPELL_ACTIVATION_OVERLAY_GLOW_HIDE" then
 		scheduleUsabilityUpdate()
 	elseif event == "UPDATE_SHAPESHIFT_FORM" or event == "ACTIONBAR_UPDATE_STATE" then
-		Wise:UpdateAllStates()
+		scheduleStateUpdate()
 	elseif event == "SPELL_UPDATE_CHARGES" then
 		scheduleChargeUpdate()
 		scheduleCooldownUpdate()
@@ -8439,7 +8435,6 @@ end)
 -- We run those closures only when a relevant game event fires, instead of
 -- polling 5x/sec forever. Refreshes are coalesced to once per frame so a burst
 -- of events (common on stance/spec change) costs a single pass.
-local pendingDynamicRefresh = false
 local function RefreshAllDynamicGroups()
 	local reg = Wise._dynamicGroups
 	if not reg then
@@ -8458,15 +8453,7 @@ local function RefreshAllDynamicGroups()
 		Wise._cpuExitStats.dynRefreshMs = (Wise._cpuExitStats.dynRefreshMs or 0) + (debugprofilestop() - tDyn)
 	end
 end
-local function scheduleDynamicRefresh()
-	if not pendingDynamicRefresh then
-		pendingDynamicRefresh = true
-		C_Timer.After(0, function()
-			pendingDynamicRefresh = false
-			RefreshAllDynamicGroups()
-		end)
-	end
-end
+local scheduleDynamicRefresh = Wise.CreateCoalescer(RefreshAllDynamicGroups, "CoalesceDynamicRefresh")
 Wise.ScheduleDynamicRefresh = scheduleDynamicRefresh
 
 -- Coalesced full rebuild for spec/spell changes. Unlike scheduleDynamicRefresh
@@ -8475,23 +8462,16 @@ Wise.ScheduleDynamicRefresh = scheduleDynamicRefresh
 -- invalidate the per-character graph macroText that the snapshot-diff can't see.
 -- SPELLS_CHANGED fires in bursts, so the deferred flag collapses a burst into a
 -- single pass instead of rebuilding every frame N times (Rule 12 #2).
-local pendingFullRebuild = false
-local function scheduleFullRebuild()
-	if not pendingFullRebuild then
-		pendingFullRebuild = true
-		C_Timer.After(0, function()
-			pendingFullRebuild = false
-			if InCombatLockdown() then
-				return -- UpdateGroupDisplay would defer anyway; combat-exit flush catches it
-			end
-			if Wise.frames then
-				for name in pairs(Wise.frames) do
-					Wise:UpdateGroupDisplay(name)
-				end
-			end
-		end)
+local scheduleFullRebuild = Wise.CreateCoalescer(function()
+	if InCombatLockdown() then
+		return -- UpdateGroupDisplay would defer anyway; combat-exit flush catches it
 	end
-end
+	if Wise.frames then
+		for name in pairs(Wise.frames) do
+			Wise:UpdateGroupDisplay(name)
+		end
+	end
+end, "CoalesceFullRebuild")
 
 local dynEventFrame = CreateFrame("Frame")
 dynEventFrame._wiseProfileName = "DynamicRefreshDriver"
@@ -8607,7 +8587,7 @@ dynEventFrame:SetScript("OnEvent", function(_, event, arg1)
 	-- SPELLS_CHANGED is spammy (fires repeatedly on load / talent / book changes)
 	-- and each rebuild runs the O(n^2) graph subset pass, so coalesce a burst into
 	-- ONE rebuild via the deferred flag in scheduleFullRebuild — the per-frame
-	-- C_Timer.After(0) collapses N events into a single all-frames pass (Rule 12 #2).
+	-- one-frame coalescer collapses N events into a single all-frames pass (Rule 12 #2).
 	if isFullRebuildEvent then
 		scheduleFullRebuild()
 		return
