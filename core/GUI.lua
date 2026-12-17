@@ -2779,6 +2779,50 @@ function Wise:EvaluateSlotConditions(states, conflictStrategy, btn, groupNameOve
 	end
 end
 
+-- True when a slot's display depends on its conditions: several states, or a
+-- single state that carries a condition (e.g. a lone [combat] potion).
+function Wise:SlotHasConditions(meta)
+	local states = meta and meta.states
+	if not states then
+		return false
+	end
+	if #states > 1 then
+		return true
+	end
+	local only = states[1]
+	return only and only.conditions and only.conditions ~= "" or false
+end
+
+-- Re-evaluate a conditional slot and grey/ungrey it when its match flips.
+-- Unmatched = the shown state is only a placeholder and a click casts nothing.
+-- Runs in combat too (visual only): a [combat] slot built out of combat is
+-- greyed at build and must light up here when combat starts. Returns the
+-- chosen state index.
+function Wise:RefreshSlotConditionMatch(btn, meta)
+	local chosen, hadMatch = Wise:EvaluateSlotConditions(meta.states, meta.conflictStrategy, btn)
+	-- Update whenever hadMatch flips, even if the chosen index is unchanged
+	-- (e.g. the fallback index equals the previously-matched index).
+	if hadMatch ~= meta.activeHadMatch then
+		meta.activeHadMatch = hadMatch
+		-- Keep isValid in sync so UpdateButtonUsability (which early-returns
+		-- on isValid==false) skips a placeholder and refines a real match.
+		-- States in meta.states are pre-filtered to known/allowed, so a match
+		-- is castable; usability coloring takes over from here when matched.
+		btn.isValid = hadMatch
+		btn.icon:SetDesaturated(not hadMatch)
+		btn.icon:SetAlpha(hadMatch and 1 or 0.5)
+		local vc = meta.visualClone or btn.visualClone
+		if vc and vc.icon then
+			vc.icon:SetDesaturated(not hadMatch)
+			vc.icon:SetAlpha(hadMatch and 1 or 0.5)
+		end
+		if hadMatch then
+			Wise:UpdateButtonUsability(btn)
+		end
+	end
+	return chosen
+end
+
 -- Helper: Find if a group is nested inside another group as an "interface" action.
 -- Returns parentName, parentGroup or nil if not nested.
 function Wise:GetParentInfo(groupName)
@@ -5748,6 +5792,12 @@ function Wise:UpdateGroupDisplay(name, instanceId, overrideOpts)
 							Wise:UpdateButtonUsability(btn)
 						end
 					elseif meta.actionType == "misc" and meta.actionValue == "custom_macro" then
+						-- A conditional custom macro (e.g. a [combat] mana-potion graph) never
+						-- reaches the conditional-slot branch below, so re-check its match here.
+						-- Without this a slot built out of combat stays greyed all fight.
+						if Wise:SlotHasConditions(meta) then
+							Wise:RefreshSlotConditionMatch(btn, meta)
+						end
 						-- Update Custom Macro
 						local mType, mVal, mIcon, mFeedback = Wise:ResolveMacroData(meta.actionData.macroText)
 						meta.pingFeedback = mFeedback
@@ -6019,42 +6069,8 @@ function Wise:UpdateGroupDisplay(name, instanceId, overrideOpts)
 						if canSetAttrs and nestMode ~= "jump" then
 							Wise:StoreChildActionsOnButton(btn, meta.actionValue, nestMode)
 						end
-					elseif
-						(meta.states and #meta.states > 1)
-						or (
-							meta.states
-							and #meta.states == 1
-							and meta.states[1]
-							and meta.states[1].conditions
-							and meta.states[1].conditions ~= ""
-						)
-					then
-						local chosen, hadMatch = Wise:EvaluateSlotConditions(meta.states, meta.conflictStrategy, btn)
-						-- Grey the icon when nothing currently matches: the displayed state is
-						-- only a placeholder and a click would cast nothing. Update desaturation
-						-- whenever hadMatch flips, even if the chosen index is unchanged (e.g. the
-						-- fallback index equals the previously-matched index).
-						if hadMatch ~= meta.activeHadMatch then
-							meta.activeHadMatch = hadMatch
-							-- Keep isValid in sync so UpdateButtonUsability (which early-returns
-							-- on isValid==false) skips a placeholder and refines a real match.
-							-- States in meta.states are pre-filtered to known/allowed, so a match
-							-- is castable; usability coloring takes over from here when matched.
-							btn.isValid = hadMatch
-							btn.icon:SetDesaturated(not hadMatch)
-							btn.icon:SetAlpha(hadMatch and 1 or 0.5)
-							local vc = meta.visualClone or btn.visualClone
-							if vc and vc.icon then
-								vc.icon:SetDesaturated(not hadMatch)
-								vc.icon:SetAlpha(hadMatch and 1 or 0.5)
-							end
-							-- Now that the slot matches, let usability coloring (usable /
-							-- OOM / on-cooldown) take over instead of leaving it flat-saturated.
-							-- Skipped while unmatched (the usability early-return guards isValid==false).
-							if hadMatch then
-								Wise:UpdateButtonUsability(btn)
-							end
-						end
+					elseif Wise:SlotHasConditions(meta) then
+						local chosen = Wise:RefreshSlotConditionMatch(btn, meta)
 						if chosen and chosen ~= meta.activeState then
 							meta.activeState = chosen
 							local state = meta.states[chosen]
