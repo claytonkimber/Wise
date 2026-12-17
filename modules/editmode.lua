@@ -896,6 +896,57 @@ function Wise:ToggleWiseOnlyEditMode()
 end
 
 -- ============================================================
+-- Game Edit Mode link
+-- ============================================================
+
+-- True while the game's Edit Mode is on. A "lock" hide (Blizzard suspends
+-- Edit Mode while Settings or a similar panel is open, then re-shows it) keeps
+-- editModeActive true, so this does not count that hide as an exit.
+local function IsGameEditModeActive()
+	if not EditModeManagerFrame then
+		return false
+	end
+	if EditModeManagerFrame.IsEditModeActive then
+		return EditModeManagerFrame:IsEditModeActive() and true or false
+	end
+	return EditModeManagerFrame:IsShown()
+end
+
+-- Close the game's Edit Mode the way its own X button and Escape do. With
+-- unsaved layout changes Blizzard asks first; a bare HideUIPanel runs
+-- ExitEditMode -> RevertAllChanges and silently throws those changes away.
+local function CloseGameEditMode()
+	if EditModeManagerFrame.onCloseCallback then
+		EditModeManagerFrame.onCloseCallback()
+	else
+		HideUIPanel(EditModeManagerFrame)
+	end
+end
+
+-- Backstop for the game's Edit Mode ending without "EditMode.Exit".
+-- Blizzard's ExitEditMode clears editModeActive first and fires the callback
+-- last. Anything that errors in between hides the panel but never fires it,
+-- which left Wise in edit mode with its exit button still up. In the live
+-- client that is taint or secret-value errors, likeliest when the close came
+-- from addon code (our exit button). An OnHide hook is no help: an error in
+-- the original handler stops the hooks after it (seen in wow-ui-sim). So
+-- watch the flag instead, only while the game's Edit Mode is on. After a
+-- normal exit Wise.editMode is already false and this just switches off.
+local gameEditModeWatcher = CreateFrame("Frame")
+gameEditModeWatcher:Hide()
+gameEditModeWatcher:SetScript("OnUpdate", function(self)
+	if IsGameEditModeActive() then
+		return
+	end
+	self:Hide()
+	if Wise.editMode then
+		Wise.editModeExitBackstopCount = (Wise.editModeExitBackstopCount or 0) + 1
+		Wise:ExitEditMode()
+	end
+end)
+Wise._gameEditModeWatcher = gameEditModeWatcher -- test seam
+
+-- ============================================================
 -- Exit Edit Mode Floating Frame
 -- ============================================================
 
@@ -949,7 +1000,8 @@ local function CreateExitEditModeFrame()
 	exitBtn:SetText("Exit Edit Mode")
 	exitBtn:SetScript("OnClick", function()
 		if EditModeManagerFrame and EditModeManagerFrame:IsShown() then
-			HideUIPanel(EditModeManagerFrame)
+			-- Wise follows via "EditMode.Exit", or gameEditModeWatcher above
+			CloseGameEditMode()
 		else
 			Wise:ExitEditMode()
 		end
@@ -1003,11 +1055,33 @@ function Wise:EnterEditMode()
 	Wise:UpdateExitEditModeFrameVisibility()
 end
 
-function Wise:ExitEditMode()
-	if InCombatLockdown() then
-		print("|cffff0000Wise:|r Cannot exit Edit Mode while in combat.")
+-- An exit asked for in combat (e.g. Escape out of the game's Edit Mode while
+-- fighting) can't touch the frames yet. Finish it when combat ends rather
+-- than leaving Wise stuck in edit mode until the user notices.
+local exitDeferFrame = CreateFrame("Frame")
+exitDeferFrame:SetScript("OnEvent", function(self)
+	self:UnregisterEvent("PLAYER_REGEN_ENABLED")
+	if not Wise._editModeExitPending then
 		return
 	end
+	Wise._editModeExitPending = nil
+	-- Back in the game's Edit Mode by now: nothing to finish.
+	if Wise.editMode and not IsGameEditModeActive() then
+		Wise:ExitEditMode()
+	end
+end)
+
+function Wise:ExitEditMode()
+	-- Looked up at call time (not the hoisted local) so tests can stub it.
+	if _G.InCombatLockdown() then
+		if Wise.editMode and not Wise._editModeExitPending then
+			Wise._editModeExitPending = true
+			exitDeferFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
+			print("|cffff0000Wise:|r Can't leave Edit Mode in combat. Wise will leave it when combat ends.")
+		end
+		return
+	end
+	Wise._editModeExitPending = nil
 	HideSelectionPopup()
 	Wise.editMode = false
 	Wise.wiseOnlyEditMode = false
@@ -1036,9 +1110,9 @@ function Wise:ToggleEditMode()
 	end
 
 	if Wise.editMode then
-		-- Already in edit mode - exit by hiding native Edit Mode panel
+		-- Already in edit mode - exit by closing the native Edit Mode panel
 		if EditModeManagerFrame and EditModeManagerFrame:IsShown() then
-			HideUIPanel(EditModeManagerFrame)
+			CloseGameEditMode()
 		else
 			-- Fallback: exit directly if native panel isn't visible
 			Wise:ExitEditMode()
@@ -1056,6 +1130,9 @@ end
 
 -- Register Callbacks
 if EventRegistry then
-	EventRegistry:RegisterCallback("EditMode.Enter", Wise.EnterEditMode, Wise)
+	EventRegistry:RegisterCallback("EditMode.Enter", function()
+		gameEditModeWatcher:Show()
+		Wise:EnterEditMode()
+	end, Wise)
 	EventRegistry:RegisterCallback("EditMode.Exit", Wise.ExitEditMode, Wise)
 end
