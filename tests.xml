@@ -644,6 +644,15 @@
         </KeyValues>
     </Frame>
 
+    <Frame name="WiseDebugTest_SpecSwapCombatRefresh" inherits="WiseDebugTestsData">
+        <KeyValues>
+            <KeyValue key="testName" value="Spec Change: Slots Refresh After Combat (Guardian Thumb Slots)" type="string"/>
+            <KeyValue key="instructions" value="Added 2026-12-13, for Wisecraic (Rivendare). After swapping Restoration to Guardian, the thumb buttons (Thumb interface, keys - = [) did nothing until a /reload. The spec refresh runs half a second after the swap; if you are in combat by then, or a form shift restarts that wait mid-fight, it was skipped and never retried. Now it runs again when combat ends.\n1. In Restoration, /reload. Run this test's action: specID 105, role HEALER, and the Thumb slot 1 macro is a Restoration one (Healer target / Rejuvenation lines).\n2. Swap to Guardian, then within a second shift to Bear Form and hit a target dummy. During that fight the thumb buttons may still do nothing (expected: frames can't be rebuilt in combat).\n3. Stop attacking and leave combat. Run the action: specID 104, role TANK, deferred false, and Thumb slot 1's macro now has Bear Form and Moonfire/Thrash/Mangle lines. Signature and last rebuild match.\n4. Hit the dummy again: - and = cast Moonfire, Thrash and Mangle (Shift: Lunar Beam and Maul/Ironfur) with no /reload.\n5. Shift forms in a fight with no spec change, then leave combat: no hitch, and the action shows the same signature as before (no extra rebuild)." type="string"/>
+            <KeyValue key="action" value="local ci = Wise.characterInfo; print(&apos;specID&apos;, ci.specID, &apos;role&apos;, ci.role, &apos;loadout&apos;, ci.talentConfigID, &apos;deferred&apos;, tostring(Wise._refreshDeferredInCombat)); print(&apos;signature&apos;, Wise:GetRefreshSignature(), &apos;last rebuild&apos;, tostring(Wise._lastRefreshSignature)); local f = Wise.frames and Wise.frames[&apos;Thumb&apos;]; local b = f and f.buttons and f.buttons[1]; if b then local n = b:GetAttribute(&apos;isa_count&apos;) or 0; print(&apos;Thumb slot 1 steps&apos;, n); for i = 1, n do print(i, (tostring(b:GetAttribute(&apos;isa_macrotext_&apos; .. i)):gsub(&apos;\n&apos;, &apos; | &apos;))) end end" type="string"/>
+            <KeyValue key="clearAction" value="" type="string"/>
+        </KeyValues>
+    </Frame>
+
     <Frame name="WiseDebugTest_VehicleButtons" inherits="WiseDebugTestsData">
         <KeyValues>
             <KeyValue key="testName" value="Vehicle Bars: Wise's Own Vehicle and Override Buttons (Open Sea Fishing)" type="string"/>

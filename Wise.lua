@@ -231,12 +231,34 @@ function Wise:UpdateCharacterInfo(sourceEvent)
 	end
 end
 
+-- The character facts the per-character slot filters (IsActionAllowed) read.
+-- A full rebuild is only owed again when one of these has changed.
+function Wise:GetRefreshSignature()
+	local ci = self.characterInfo or {}
+	return tostring(ci.class)
+		.. ":"
+		.. tostring(ci.specID)
+		.. ":"
+		.. tostring(ci.role)
+		.. ":"
+		.. tostring(ci.talentConfigID)
+end
+
 -- Force-refresh all displays, cooldowns, usability, and visual state.
 -- Called after spec changes and deferred talent loadouts to ensure nothing is stale.
 function Wise:ForceRefreshAllDisplays()
 	if InCombatLockdown() then
+		-- Secure frames can't be rebuilt in combat. Don't drop the request:
+		-- FlushCombatDeferredRefresh replays it on PLAYER_REGEN_ENABLED. Dropping
+		-- it left graph slots filtered for the OLD spec until a /reload whenever
+		-- the debounced spec refresh fired in combat. A Druid hits this every time:
+		-- swap to Guardian, pull, shift to Bear, and the shift restarts the
+		-- debounce, so the timer fires mid-fight.
+		self._refreshDeferredInCombat = true
 		return
 	end
+	self._refreshDeferredInCombat = nil
+	local signature = self:GetRefreshSignature()
 
 	-- Re-sync cooldown/utility wiser groups from Blizzard's viewer frames
 	if Wise.UpdateCooldownWiser then
@@ -271,6 +293,9 @@ function Wise:ForceRefreshAllDisplays()
 		if not ok then
 			error(err, 0)
 		end
+		-- Only a rebuild that finished counts. A failed one leaves the old
+		-- signature, so the next combat-deferred flush retries it.
+		self._lastRefreshSignature = signature
 	end
 
 	-- Refresh all real-time visual state
@@ -292,6 +317,23 @@ function Wise:ForceRefreshAllDisplays()
 	if Wise.UpdateInterfaceIcons then
 		Wise:UpdateInterfaceIcons()
 	end
+end
+
+-- Replays a ForceRefreshAllDisplays that was skipped in combat, once combat ends.
+-- Runs it only if the spec, role, class or talent loadout changed since the last
+-- full rebuild. Druids ask for a refresh on every in-combat form shift
+-- (UPDATE_SHAPESHIFT_FORMS), and a full rebuild after each of those fights would
+-- add a combat-exit hitch for nothing. Returns true if it rebuilt.
+function Wise:FlushCombatDeferredRefresh()
+	if not self._refreshDeferredInCombat or InCombatLockdown() then
+		return false
+	end
+	self._refreshDeferredInCombat = nil
+	if self:GetRefreshSignature() == self._lastRefreshSignature then
+		return false
+	end
+	self:ForceRefreshAllDisplays()
+	return true
 end
 
 -- IsGroupAvailable (Needs to be early for updates)
@@ -1970,6 +2012,12 @@ function frame:OnEvent(event, arg1)
 			end
 		end)
 	elseif event == "PLAYER_REGEN_ENABLED" then
+		-- A full refresh skipped in combat after a spec/role/loadout change
+		-- (see FlushCombatDeferredRefresh). It rebuilds every group, so any
+		-- per-group pending updates are covered.
+		if Wise.FlushCombatDeferredRefresh and Wise:FlushCombatDeferredRefresh() then
+			Wise.pendingUpdates = nil
+		end
 		-- Process pending updates that were blocked during combat
 		if Wise.pendingUpdates then
 			local tPend = debugprofilestop()
