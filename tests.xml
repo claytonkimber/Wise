@@ -678,4 +678,21 @@
             <KeyValue key="clearAction" value="" type="string"/>
         </KeyValues>
     </Frame>
+    <Frame name="WiseDebugTest_MotionThemes" inherits="WiseDebugTestsData">
+        <KeyValues>
+            <KeyValue key="testName" value="Motion Themes (ring and window animation)" type="string"/>
+            <KeyValue key="instructions" value="Added 2026-12-17, for Wisecraic (Rivendare). Check that each motion theme plays on real rings and is safe in combat.
+1. Open Options, Settings. Under Global Visual Settings, Motion Theme: click each theme. The small preview ring opens, a highlight moves round three icons, it closes and opens again. Hover its icons: they grow and ease back.
+2. Click Preview window: the options window replays that theme&apos;s opening.
+3. Pick Zoom, close Options, open your main ring: it drops in from oversize; a pointer at the centre follows your aim; closing spins the buttons away. Repeat with Halo (wedge, turning runes), Sigil (drawn circle, beam) and Fan.
+4. Open a ring that nests another: the child opens with the same theme.
+5. Enter combat (target dummy), then open a ring: it fades in, and every button is in its slot and casts. No ADDON_ACTION_BLOCKED in BugSack.
+6. Open a ring and start combat while it is still animating: the buttons snap into place and still cast.
+7. In an interface&apos;s Properties, the Animation button: set None, then reopen that ring: it appears instantly while the others still animate. Set it back to Use global.
+8. Tick Reduce motion: every ring uses a quick fade. Untick it.
+9. Run the action: it prints the global theme, the reduce flag, and each interface&apos;s own choice." type="string"/>
+            <KeyValue key="action" value="local M = Wise.Motion; print(&apos;Motion loaded:&apos;, M and &apos;yes&apos; or &apos;NO&apos;); if not M then return end; print(&apos;global:&apos;, M:GetGlobalId(), &apos;reduce:&apos;, tostring(WiseDB.settings.reduceMotion), &apos;fps:&apos;, math.floor(GetFramerate())); for name, g in pairs(WiseDB.groups) do if g.motion then print(&apos;  &apos;, name, &apos;-&gt;&apos;, g.motion) end end" type="string"/>
+            <KeyValue key="clearAction" value="" type="string"/>
+        </KeyValues>
+    </Frame>
 </Ui>

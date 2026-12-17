@@ -97,6 +97,12 @@ local function ApplyHoverScale(btn, scale)
 		return
 	end
 
+	-- The motion theme eases the scale and drives the ring's selection
+	-- indicator (core/effects/Motion.lua, loaded later; looked up per call).
+	if Wise.Motion and Wise.Motion.HoverScale then
+		return Wise.Motion:HoverScale(btn, scale)
+	end
+
 	if btn.icon then
 		btn.icon:SetScale(scale)
 	end

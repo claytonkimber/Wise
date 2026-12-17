@@ -454,6 +454,11 @@ function Wise:PopulateSettingsView(panel)
 	table.insert(panel.children, hideEmptyCheck.text)
 	ry = ry - 30
 
+	-- Motion theme picker (modules/MotionPicker.lua)
+	if Wise.BuildMotionPicker then
+		ry = Wise:BuildMotionPicker(panel, rightContent, rx, ry, AddToContent)
+	end
+
 	-- Icon Size
 	local iconLabel = rightContent:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 	AddToContent(rightContent, iconLabel, rx, ry)

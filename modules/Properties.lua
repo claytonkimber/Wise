@@ -2861,21 +2861,14 @@ function Wise:RenderGroupProperties(panel, group, y)
 
 		y = y - 30
 
-		-- Animation checkbox
-		local animCheck = CreateFrame("CheckButton", nil, panel, "UICheckButtonTemplate")
-		animCheck:SetPoint("TOPLEFT", 10, y)
-		animCheck:SetChecked(group.animation or false)
-		animCheck:SetScript("OnClick", function(self)
-			group.animation = self:GetChecked()
-		end)
-		tinsert(panel.controls, animCheck)
+		-- Animation: per-interface motion theme (modules/MotionPicker.lua).
+		-- Replaced the old "Animate" checkbox (group.animation), which is no
+		-- longer read.
+		local animBtn = Wise:CreateGroupMotionButton(panel, group)
+		animBtn:SetPoint("TOPLEFT", 14, y - 2)
+		tinsert(panel.controls, animBtn)
 
-		local animLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-		animLabel:SetPoint("LEFT", animCheck, "RIGHT", 5, 0)
-		animLabel:SetText("Animate")
-		tinsert(panel.controls, animLabel)
-
-		y = y - 25
+		y = y - 28
 
 		-- Invert Order checkbox
 		local invertCheck = CreateFrame("CheckButton", nil, panel, "UICheckButtonTemplate")

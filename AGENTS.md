@@ -1277,6 +1277,48 @@ Added 2026-11-13. Both features are display-only, so they run in combat (Rule
   `GetGroupDisplaySettings`. That function returns ~20 values positionally,
   and every new one shifts its call sites.
 
+### Motion Themes (`core/effects/Motion*.lua`)
+
+Added 2026-12-17; in-game check pending (tests.xml "Motion Themes"). Replaced
+`PlaySlideAnimation`'s per-button Translation AnimationGroup.
+
+- **Buttons rest at their slots.** Ring OnShow places every shown button at
+  `targetX/Y` first; a run moves it away and back with SetPoint/SetScale each
+  frame, and `finishRun` always puts it back. The old slide parked buttons at
+  the centre after a close, so a ring first opened in combat (OnShow returns
+  before placement) showed every button stacked in the middle.
+- **Combat = alpha only.** SetPoint/SetScale on a secure button are blocked in
+  combat; SetAlpha is not (Wise already sets button alpha in combat for empty
+  slots, GUI.lua). A run that starts in combat only fades. No close animation
+  in combat, because it needs `Show()` on the secure ring. Not settled: whether
+  an AnimationGroup Translation/Scale may play on a protected frame in combat.
+  The wiki doesn't say (checked 2026-12-17), which is why this uses an OnUpdate
+  driver and not AnimationGroups.
+- **PLAYER_REGEN_DISABLED fires before lockdown.** `Motion:FinishAll` snaps
+  every running animation to its end there, the last moment a button may move.
+- **Base alpha is captured per run** (`btn._mBaseA`) and restored at the end:
+  empty slots sit at alpha 0 and edit mode uses 0.3, so a theme must multiply,
+  never set 1.
+- **Hover scale goes through `Motion:HoverScale`** (called from
+  `HoverIndication.ApplyHoverScale`). It scales the icon, hotkey and count
+  regions, never the button, so it works in combat. It also turns the ring's
+  pointer, wedge or beam.
+- **Decor frame is insecure, parented to UIParent and anchored to
+  `frame.Anchor`.** It is created out of combat only.
+- **Options window: open animation only.** Delaying its close means re-showing
+  it inside its own OnHide, which re-fires every OnShow/OnHide hook on it.
+  Rejected: overriding `f.Hide`, because `CloseSpecialWindows` (Escape) would
+  then run addon code in Blizzard's secure path.
+- **Settings:** `WiseDB.settings.motionTheme`, `WiseDB.settings.reduceMotion`,
+  `group.motion` (nil = global). The old `group.animation` flag is no longer
+  read. Nested instances without their own `motion` use their parent frame's
+  (`frame.parentInstanceId`). This is deliberately not a
+  `NESTING_INHERITANCE` rule, which would write the value into the child's
+  saved group.
+- **The design gallery is the reference:** `_dev_/design/wise-motion-themes.html`
+  has the same timings and curves as `MotionThemes.lua`. Change both together.
+  Textures come from `tools/gen_motion_media.py`.
+
 ### Gamepad / ConsolePort Support (`core/Bindings.lua`)
 
 - **`Bindings.xml` is deliberately absent from `Wise.toc`.** The client

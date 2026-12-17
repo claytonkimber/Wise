@@ -1736,8 +1736,12 @@ function Wise:CreateGroupFrame(name, instanceId)
 			self.mouseAnchorLocked = not willFollow
 		end
 
-		-- Button manipulation (ClearAllPoints/SetPoint on secure buttons) is protected
+		-- Button manipulation (ClearAllPoints/SetPoint on secure buttons) is protected.
+		-- In combat the motion theme plays its fade only (core/effects/Motion.lua).
 		if InCombatLockdown() then
+			if Wise.Motion then
+				Wise.Motion:PlayOpen(self)
+			end
 			return
 		end
 
@@ -1759,20 +1763,17 @@ function Wise:CreateGroupFrame(name, instanceId)
 			end
 		end
 
-		local shouldAnimate = (group and group.animation) or (self.parentInstanceId and self.parentAnimation)
-		if shouldAnimate then
-			-- Animate: slide buttons from center to target
-			-- Nested children inherit animation setting from parent
-			Wise:PlaySlideAnimation(self, true)
-		else
-			-- No animation: place buttons directly at target positions
-			for _, btn in ipairs(self.buttons or {}) do
-				if btn:IsShown() then
-					btn:ClearAllPoints()
-					btn:SetPoint("CENTER", btn.targetX or 0, btn.targetY or 0)
-				end
+		-- Buttons rest at their slots; the motion theme animates away from and
+		-- back to them (core/effects/Motion.lua), and nested rings use their
+		-- parent's theme unless they have their own.
+		for _, btn in ipairs(self.buttons or {}) do
+			if btn:IsShown() then
+				btn:SetScale(1)
+				btn:ClearAllPoints()
+				btn:SetPoint("CENTER", btn.targetX or 0, btn.targetY or 0)
 			end
 		end
+		local shouldAnimate = Wise.Motion and Wise.Motion:PlayOpen(self)
 
 		-- Fix for button selection on spawn (OnEnter doesn't fire if appearing under mouse)
 		-- Skip if animating, as movement will naturally trigger OnEnter
@@ -1841,8 +1842,11 @@ function Wise:CreateGroupFrame(name, instanceId)
 			return
 		end
 
-		local group = WiseDB.groups[self.groupName]
-		local shouldAnimateClose = (group and group.animation) or (self.parentInstanceId and self.parentAnimation)
+		local shouldAnimateClose = Wise.Motion and Wise.Motion:WillAnimateClose(self)
+		if not shouldAnimateClose then
+			-- No close animation: end any open animation still running
+			Wise:StopSlideAnimations(self)
+		end
 		if shouldAnimateClose and not InCombatLockdown() then
 			-- Detect WoW-forced UI hide (quest dialogues, cutscenes, etc.)
 			-- UIParent is hidden during these events; fighting it with Show() causes
@@ -6752,73 +6756,25 @@ function Wise:ApplyLayout(frame, type, count, groupName)
 	end
 end
 
+-- Legacy entry points, kept for callers outside this file. Ring motion now
+-- lives in core/effects/Motion.lua (themes in MotionThemes.lua).
 function Wise:StopSlideAnimations(frame)
-	for _, btn in ipairs(frame.buttons or {}) do
-		if btn.animGroup and btn.animGroup:IsPlaying() then
-			btn.animGroup:Stop()
-		end
+	if Wise.Motion then
+		Wise.Motion:Stop(frame)
 	end
 end
 
 function Wise:PlaySlideAnimation(frame, isOpening, onComplete)
-	-- Stop any in-flight animations to prevent closure/callback corruption
-	Wise:StopSlideAnimations(frame)
-
-	local animatingCount = 0
-	local completedCount = 0
-
-	for _, btn in ipairs(frame.buttons) do
-		if btn:IsShown() or not isOpening then
-			animatingCount = animatingCount + 1
-
-			if not btn.animGroup then
-				btn.animGroup = btn:CreateAnimationGroup()
-				btn.animTranslate = btn.animGroup:CreateAnimation("Translation")
-				btn.animTranslate:SetDuration(0.15)
-				btn.animTranslate:SetSmoothing("OUT")
-			end
-
-			if isOpening then
-				-- Opening: slide from center to target position
-				btn:ClearAllPoints()
-				btn:SetPoint("CENTER", 0, 0)
-				btn.animTranslate:SetOffset(btn.targetX or 0, btn.targetY or 0)
-				btn.animGroup:SetScript("OnFinished", function()
-					-- Skip button manipulation if in combat (secure frame protection)
-					if not InCombatLockdown() then
-						btn:ClearAllPoints()
-						btn:SetPoint("CENTER", btn.targetX or 0, btn.targetY or 0)
-					end
-					completedCount = completedCount + 1
-					if completedCount >= animatingCount and onComplete then
-						onComplete()
-					end
-				end)
-			else
-				-- Closing: slide from target position back to center
-				btn:ClearAllPoints()
-				btn:SetPoint("CENTER", btn.targetX or 0, btn.targetY or 0)
-				btn.animTranslate:SetOffset(-(btn.targetX or 0), -(btn.targetY or 0))
-				btn.animGroup:SetScript("OnFinished", function()
-					-- Skip button manipulation if in combat (secure frame protection)
-					if not InCombatLockdown() then
-						btn:ClearAllPoints()
-						btn:SetPoint("CENTER", 0, 0)
-					end
-					completedCount = completedCount + 1
-					if completedCount >= animatingCount and onComplete then
-						onComplete()
-					end
-				end)
-			end
-			btn.animGroup:Play()
+	if not Wise.Motion then
+		if onComplete then
+			onComplete()
 		end
+		return false
 	end
-
-	-- If no buttons to animate, call callback immediately
-	if animatingCount == 0 and onComplete then
-		onComplete()
+	if isOpening then
+		return Wise.Motion:PlayOpen(frame)
 	end
+	return Wise.Motion:PlayClose(frame, onComplete)
 end
 
 function Wise:ActivateGroup(name)
