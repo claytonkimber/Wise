@@ -174,13 +174,15 @@ test("IsValidOverrideBarIndex: tracks a shorter bar without code changes", funct
 	end)
 end)
 
-test("ResolveMiscBarActionID: out-of-range index falls back to button 1", function()
+test("ResolveMiscBarActionID: indices 9-12 resolve their own slot (Wise's buttons cover all 12)", function()
+	-- With only 8 OverrideActionBarButton frames, 9-12 used to fall back to
+	-- button 1, because a /click on a missing frame could never fire. Clicks now
+	-- go through Wise's own buttons, which exist for all 12, so the display must
+	-- show the slot the click actually fires (core/SpecialBarButtons.lua).
 	withOverrideButtons(8, function()
 		withBarState({ override = true, overridePage = 18 }, function()
-			-- 9 passed the old NUM_ACTIONBAR_BUTTONS clamp and resolved to 213,
-			-- pairing a live tooltip with a /click that could never fire.
-			assertEquals(205, Wise:ResolveMiscBarActionID({ overrideIndex = 9 }, 133))
-			assertEquals(205, Wise:ResolveMiscBarActionID({ overrideIndex = 12 }, 133))
+			assertEquals(213, Wise:ResolveMiscBarActionID({ overrideIndex = 9 }, 133))
+			assertEquals(216, Wise:ResolveMiscBarActionID({ overrideIndex = 12 }, 133))
 		end)
 	end)
 end)

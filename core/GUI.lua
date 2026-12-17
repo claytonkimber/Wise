@@ -192,11 +192,10 @@ end
 -- slot built before this existed behaves exactly as it used to.
 function Wise:ResolveMiscBarActionID(meta, baseSlot)
 	local idx = meta and tonumber(meta.overrideIndex) or 1
-	-- Clamp against the REAL override bar button count, not NUM_ACTIONBAR_BUTTONS
-	-- (12). An index past the last existing OverrideActionBarButton<N> resolves to
-	-- a plausible-looking action id here while the click path binds a frame that
-	-- doesn't exist — icon and tooltip look right, the button does nothing.
-	if not Wise:IsValidOverrideBarIndex(idx) then
+	-- Clamp to the same range the click path accepts. Clicks now go through Wise's
+	-- own buttons, which exist for all 12 indices (core/SpecialBarButtons.lua);
+	-- clamping tighter here would show button 1's icon on a button that fires N.
+	if not Wise.SpecialBar.IsValidIndex(idx) then
 		idx = 1
 	end
 	return Wise:ResolveBarActionID(baseSlot + (idx - 1))
@@ -2345,22 +2344,18 @@ function Wise:GetSecureAttributes(actionData, conditions, barIndex)
 
 				local offset = (aNum >= 145 and aNum <= 156) and 144 or 120
 				local slotIdx = aNum - offset
-				local prefix = resolvedCond ~= "" and (resolvedCond .. " ") or ""
-				secureValue = "/click [canexitvehicle] OverrideActionBarButton"
-					.. slotIdx
-					.. "\n/click "
-					.. prefix
-					.. "ActionButton"
-					.. slotIdx
+				-- A possess vehicle raises [vehicleui] as well, with its abilities on
+				-- the vehicle page: that goes through Wise's own button first
+				-- (core/SpecialBarButtons.lua explains why not OverrideActionBarButtonN),
+				-- then ActionButtonN for a possess or bonus bar with no vehicle.
+				secureValue = Wise.SpecialBar.BuildPossessClickLines(slotIdx, resolvedCond)
 			else
-				if resolvedCond == "" or resolvedCond == "[overridebar]" or resolvedCond:find("vehicleui", 1, true) then
-					-- A skinned vehicle bar (e.g. Xeronia in Archival Assault) raises
-					-- [canexitvehicle] / [overridebar] — its actions sit on OverrideActionBarButtonN.
-					resolvedCond = "[overridebar][canexitvehicle]"
-				end
-				local prefix = resolvedCond ~= "" and (resolvedCond .. " ") or ""
+				-- Every vehicle (skinned or not, exitable or not) routes through
+				-- [vehicleui], a plain override bar through [overridebar]; each fires
+				-- its page's slot through Wise's own button. Any other condition on
+				-- the slot is merged into both routes (core/SpecialBarButtons.lua).
 				local ovrSlot = aNum - 132
-				secureValue = "/click " .. prefix .. "OverrideActionBarButton" .. ovrSlot
+				secureValue = Wise.SpecialBar.BuildOverrideClickLines(ovrSlot, resolvedCond)
 			end
 		elseif hasCond then
 			secureType = "macro"
@@ -2599,31 +2594,16 @@ function Wise:GetSecureAttributes(actionData, conditions, barIndex)
 				end
 			end
 		elseif aValue == "overridebar" then
-			secureType = "click"
-			secureAttr = "clickbutton"
-			-- miscBarIndex is clamped to NUM_ACTIONBAR_BUTTONS (12) for the main-bar
-			-- cases; the override bar is shorter, so re-clamp before naming a frame.
-			local ovrIdx = Wise:IsValidOverrideBarIndex(miscBarIndex) and miscBarIndex or 1
-			local overrideBtn = _G["OverrideActionBarButton" .. ovrIdx]
-			if overrideBtn then
-				secureValue = overrideBtn
-				if overrideBtn.GetName and overrideBtn:GetName() then
-					secureType = "macro"
-					secureAttr = "macrotext"
-					secureValue = "/click " .. overrideBtn:GetName()
-				end
-			end
+			-- Vehicle page first, then override page, through Wise's own buttons
+			-- (core/SpecialBarButtons.lua). They exist for all 12 indices, so no
+			-- clamp to Blizzard's shorter override bar is needed.
+			secureType = "macro"
+			secureAttr = "macrotext"
+			secureValue = Wise.SpecialBar.BuildOverrideClickLines(miscBarIndex, "")
 		elseif aValue == "possessbar" then
 			secureType = "macro"
 			secureAttr = "macrotext"
-			-- Two halves with DIFFERENT bounds: the [vehicleui] half clicks
-			-- OverrideActionBarButton<N> (override bar count), the [possessbar] half
-			-- clicks ActionButton<N> (12). Clamp each to its own frame's range.
-			local ovrIdx = miscBarIndex
-			secureValue = "/click [canexitvehicle] OverrideActionBarButton"
-				.. ovrIdx
-				.. "; [possessbar] ActionButton"
-				.. miscBarIndex
+			secureValue = Wise.SpecialBar.BuildPossessClickLines(miscBarIndex, "[possessbar]")
 		elseif aValue == "leave_vehicle" then
 			secureType = "macro"
 			secureAttr = "macrotext"
@@ -4855,9 +4835,11 @@ function Wise:UpdateGroupDisplay(name, instanceId, overrideOpts)
 					or ic == 134400
 					or (type(ic) == "string" and ic:lower():find("inv_misc_questionmark", 1, true))
 			end
-			local canExit = CanExitVehicle and CanExitVehicle()
-			local overrideActive = (HasOverrideActionBar and HasOverrideActionBar()) or canExit
-			local vehicleActive = (HasVehicleActionBar and HasVehicleActionBar()) or canExit
+			-- Vehicle UI, not CanExitVehicle(): a quest vehicle that locks you in
+			-- is still a vehicle.
+			local inVehicleUI = UnitHasVehicleUI and UnitHasVehicleUI("player")
+			local overrideActive = HasOverrideActionBar and HasOverrideActionBar()
+			local vehicleActive = (HasVehicleActionBar and HasVehicleActionBar()) or inVehicleUI
 			local possessActive = (HasTempShapeshiftActionBar and HasTempShapeshiftActionBar())
 				or (C_ActionBar and C_ActionBar.IsPossessBarVisible and C_ActionBar.IsPossessBarVisible())
 				or (IsPossessBarVisible and IsPossessBarVisible())
@@ -5770,9 +5752,10 @@ function Wise:UpdateGroupDisplay(name, instanceId, overrideOpts)
 								or ic == 134400
 								or (type(ic) == "string" and ic:lower():find("inv_misc_questionmark", 1, true))
 						end
-						local canExit = CanExitVehicle and CanExitVehicle()
-						local overrideActive = (HasOverrideActionBar and HasOverrideActionBar()) or canExit
-						local vehicleActive = (HasVehicleActionBar and HasVehicleActionBar()) or canExit
+						-- Vehicle UI, not CanExitVehicle(): see the initial icon path.
+						local inVehicleUI = UnitHasVehicleUI and UnitHasVehicleUI("player")
+						local overrideActive = HasOverrideActionBar and HasOverrideActionBar()
+						local vehicleActive = (HasVehicleActionBar and HasVehicleActionBar()) or inVehicleUI
 						local possessActive = (HasTempShapeshiftActionBar and HasTempShapeshiftActionBar())
 							or (C_ActionBar and C_ActionBar.IsPossessBarVisible and C_ActionBar.IsPossessBarVisible())
 							or (IsPossessBarVisible and IsPossessBarVisible())
@@ -5955,18 +5938,12 @@ function Wise:UpdateGroupDisplay(name, instanceId, overrideOpts)
 								vClone.icon:Hide()
 							end
 						end
-						-- Rebind clickbutton in case override bar appeared. Bind THIS
-						-- button's index, not always button 1.
+						-- Rebind with THIS button's index, not always button 1. Same
+						-- macro GetSecureAttributes builds (core/SpecialBarButtons.lua).
 						local ovrIdx = tonumber(meta.overrideIndex) or 1
-						local overrideBtn = _G["OverrideActionBarButton" .. ovrIdx]
-						if canSetAttrs and overrideBtn then
-							if overrideBtn.GetName and overrideBtn:GetName() then
-								btn:SetAttribute("type", "macro")
-								btn:SetAttribute("macrotext", "/click " .. overrideBtn:GetName())
-							else
-								btn:SetAttribute("type", "click")
-								btn:SetAttribute("clickbutton", overrideBtn)
-							end
+						if canSetAttrs and Wise.SpecialBar.IsValidIndex(ovrIdx) then
+							btn:SetAttribute("type", "macro")
+							btn:SetAttribute("macrotext", Wise.SpecialBar.BuildOverrideClickLines(ovrIdx, ""))
 						end
 						Wise:UpdateButtonCooldown(btn)
 						Wise:UpdateButtonUsability(btn)
@@ -5989,18 +5966,13 @@ function Wise:UpdateGroupDisplay(name, instanceId, overrideOpts)
 								vClone.icon:Hide()
 							end
 						end
-						-- Rebind clickbutton in case possess bar appeared (route to
-						-- OverrideActionBarButton<N> in vehicle, ActionButton<N> in possess)
-						if canSetAttrs then
-							local posIdx = tonumber(meta.overrideIndex) or 1
+						-- Rebind in case possess bar appeared: vehicle page through Wise's
+						-- own button in a vehicle, ActionButton<N> in possess. Same macro
+						-- GetSecureAttributes builds (core/SpecialBarButtons.lua).
+						local posIdx = tonumber(meta.overrideIndex) or 1
+						if canSetAttrs and Wise.SpecialBar.IsValidIndex(posIdx) then
 							btn:SetAttribute("type", "macro")
-							btn:SetAttribute(
-								"macrotext",
-								"/click [canexitvehicle] OverrideActionBarButton"
-									.. posIdx
-									.. "; [possessbar] ActionButton"
-									.. posIdx
-							)
+							btn:SetAttribute("macrotext", Wise.SpecialBar.BuildPossessClickLines(posIdx, "[possessbar]"))
 						end
 						Wise:UpdateButtonCooldown(btn)
 						Wise:UpdateButtonUsability(btn)

@@ -674,7 +674,7 @@ Slot Configurator "graph" nodes (`type="spell"`, `value=spellID`, `icon=textureI
 - **Icon resolution priority:** the bar button icon comes from `ResolveMacroData`/`GetActionIcon`, which can return `nil` for untalented/unknown spells (`C_Spell.GetSpellInfo` fails) — the stored **node icon is the ground-truth fallback** and must be carried through `FilterMacroTextForCharacter` (as `liveIcon`/`copy.icon`) to the button renderer, which prefers `actionData.icon` over the live-resolved icon.
 - **Override/possess-bar action nodes (`type="action"`, `value` = a raw slot number 121-156) store a literal placeholder icon** (`"Interface\Icons\INV_Misc_QuestionMark"`, numeric `134400`) because the real icon can only be known at runtime via `GetActionTexture()` once `HasOverrideActionBar()`/`HasVehicleActionBar()`/`HasTempShapeshiftActionBar()` is true (see `Wise:ResolveBarActionID`, `core/GUI.lua`). Any icon-priority code must treat this placeholder (both the numeric `134400` AND the `inv_misc_questionmark` path-string form) as "no real icon" and fall through to the next candidate — checking only one form re-introduces a `?` icon bug.
 - **The client runs only the first 255 characters of a secure button's `macrotext` and cuts mid-word, with no Lua error.** The cap is documented (warcraft.wiki.gg SecureActionButtonTemplate, since 11.0). The mid-word cut was inferred 2026-11-27, not probed: a saved 442-character compiled step cut at exactly 255 ends in `[nooverri`, and chat showed `Unknown macro option: overri` (the client strips `no` before the lookup). So that error can name a token that exists nowhere in SavedVariables. Canonical (all-class) compiled steps routinely exceed 255; the per-character filter usually brings them under, so a trim of canonical text means some path skipped the filter. `Wise:FitMacroTextForButton` (`modules/Macro.lua`, called from `GetSecureAttributes`) fits the text without cutting inside an option (rules below), prints once, and records `WiseDB.lastMacroTrim` with a stack. The secure RESOLVE_BLOCK stops stacking waterfall lines at 255.
-- **A macro button cannot `/click` a button that runs another macro.** The wiki's "macro" row reads "cannot /click buttons that would execute other macros" (read 2026-11-29; no patch given, forum posts date it to 11.0). So chaining hidden Wise buttons to get past 255 is closed. `/click` into Blizzard's action buttons still works (the override-bar lines rely on it).
+- **A macro button cannot `/click` a button that runs another macro.** The wiki's "macro" row reads "cannot /click buttons that would execute other macros" (read 2026-11-29; no patch given, forum posts date it to 11.0). So chaining hidden Wise buttons to get past 255 is closed. `/click` into a button whose type is `action` still works: Blizzard's action buttons, and Wise's own `WiseVehicleBtnN`/`WiseOverrideBtnN`, which the override-bar lines rely on (see "Vehicle and Override Bars").
 - **Over-255 fitting, as of 2026-11-29:** `FitMacroText` first strips trailing spaces and a bare `#showtooltip`, then keeps whole lines, and of the first line that does not fit keeps its leading `;` options (`/cast`, `/use`, `/castsequence`, `/castrandom`, `/userandom` only; never `/run`). Dropping the whole line instead broke Lifebloom on the Resto mouse-wheel button, which the older mid-word cut had kept working by accident.
 - **Per-press macrotext is experimental** (`modules/MacroPerPress.lua`, `/wise perpress off|auto|mod|line`, off by default). It picks each press's text inside RESOLVE_BLOCK from a source over 255 characters. Native modifier attributes (`shift-macrotext`) were rejected: the client prefers them over the plain `macrotext` the PreClick writes, so the two would fight, and whether each gets its own 255 is undocumented. Line mode reads every gate before any line runs, so lines after a target, focus or form change are kept ungated. Offline simulation matched the uncapped macro in all 24 test cases. Not yet verified in game, including the in-combat rewrite (tests.xml `WiseDebugTest_PerPressMacros`, and `/wise perpress test`, which builds a "test" interface on F5).
   - **Auto mode is mod where it fits and line where it does not, per modifier combination** (added 2026-11-30). A combination whose usable lines fit in 255 gets an `isa_pp_mv_` text; one over 255 gets none, and BLOCK falls through to line mode when the attribute is nil. So a missing `isa_pp_mv_` attribute is meaningful in auto mode: never fill it with a fitted text. When every combination fits, the button gets plain mod attributes and no model. Mod is preferred because it is exact; line mode keeps every line after a target or form change. `PerPress.ComboPlan` also flags a combination as "neither" when the lines line mode keeps on EVERY such press (ungated, or a `[..]` group of only passing modifier tests and `@unit`) already pass 255. That is a static lower bound, so a combination it calls "line" can still lose something at press time; the red X covers that case.
@@ -1146,6 +1146,69 @@ not yet been seen live, so verify with a probe before building on them.**
   `ci.startTime` unread into `st.cdStart` and truth-test it outside any `pcall`.
   It now stores only cleaned numbers; a hidden start reads as 0, which means
   "no recast edge".
+
+### Vehicle and Override Bars (`core/SpecialBarButtons.lua`)
+
+Override and possess slots press through Wise's own hidden buttons:
+`WiseVehicleBtnN` fires vehicle page slot N and `WiseOverrideBtnN` fires
+override page slot N, with the page read live from `C_ActionBar`. **The page
+numbers change between patches:** 12.0.7 used vehicle 16 / temp shapeshift 17 /
+override 18 (slots 181+ / 193+ / 205+); live 12.1.7 returned 31 / 32 / 33 (slots
+361+ / 373+ / 385+) on 2026-12-13. Which patch moved them is not known. Never
+hard-code a page or a slot range. Every override, possess and
+`overridebar`/`possessbar` misc call site builds its macro through
+`Wise.SpecialBar.BuildOverrideClickLines` / `BuildPossessClickLines`. Facts that
+make this necessary, from 12.1.7 Blizzard source:
+
+- **Blizzard sends a vehicle to one of two frame families, and no macro
+  conditional tells you which.** A vehicle with its own bar art (a "skinned"
+  one) shows `OverrideActionBar`, whose `actionpage` is set only in
+  `OverrideActionBarMixin:Setup()`, which runs only for skinned bars. A plain
+  ("unskinned") vehicle repages `MainActionBar` instead, so `OverrideActionBarButtonN` fires a stale or
+  default page there. Both kinds keep their abilities on the vehicle page, so a
+  button with a fixed `action` slot works for both. Clicking either Blizzard frame
+  by name is wrong for one kind; the branch `fix/special-bar-exclusivity` (Aug
+  2026, never merged) tried name routing.
+- **Never gate a vehicle on `[canexitvehicle]`.** It is false on any vehicle you
+  can't leave, which covers most quest vehicles. Main used it from 8cefcd7 (Aug 27) until
+  Dec 2026. `[vehicleui]` is true for every vehicle UI. The legacy token is still parsed
+  (`buildNodeStates` and migration V9 rewrite it).
+- **"In a vehicle" does not mean "vehicle UI".** Open Sea Fishing's boat (the
+  report that started this, Dec 2026) has `UnitInVehicle` true but
+  `[vehicleui]` false: it shows a skinned override bar and you can leave it
+  (`[overridebar]=1 [canexitvehicle]=1`, `/wise ovrdbg` on 2026-12-13). It was
+  first blamed on `[canexitvehicle]`, wrongly, because the old gate matched it.
+  Why the old `OverrideActionBarButtonN` route failed there was never pinned
+  down; `WiseOverrideBtnN` works there. Check a vehicle with `/wise ovrdbg`
+  before reasoning about which route it takes.
+- **Vehicle first, as Blizzard does.** A skinned vehicle can raise
+  `[overridebar]` too (Xeronia, Archival Assault); its abilities are then on
+  the vehicle page. The override route carries `novehicleui` and so does the
+  possess route's `ActionButtonN` line, so one press fires exactly one route.
+- **`/click` sends a key-up press** (`SlashCommands.lua`: `down` defaults to
+  false). A plain `SecureActionButtonTemplate` acts on key-down while
+  `ActionButtonUseKeyDown` is on, so a /click target needs
+  `useOnKeyDown = false` or the click silently does nothing. Blizzard's action
+  buttons avoid this through `TriggerSecureClick`'s `isSecureAction = true`.
+  This is the one sanctioned exception to Rule 4: the route must be chosen by
+  macro conditionals at press time, and the targets are `action` buttons, not
+  macros.
+- **A slot's stored conditions build its visibility driver**, so they must
+  cover every route its macro clicks. The override state's canonical condition is
+  `Wise.SpecialBar.OVERRIDE_CONDITIONS` (`[vehicleui][overridebar]`). The possess
+  state stays `[possessbar][bonusbar:5]`: two exclusive states with the same
+  conditions can't be told apart.
+- **Incoming conditions are ANDed into each route by merging tokens into one
+  group**, one group per (incoming group × route). Adjacent bracket groups are
+  an OR, so a caller's group left standing alone matches with no bar up.
+
+Tests: `tests/vehicle_bar_macros.lua` ("Wise vehicle buttons" compiles
+Wisecraic's real slot and simulates a press for every bar state, including the
+boat's captured state on page 33). Three mutations were checked on 2026-12-06: a
+`[canexitvehicle]` gate fails 8 tests, no `useOnKeyDown` fails 1, and no
+vehicle-first guard fails about 6. Verified in game on Open Sea Fishing's boat
+on 2026-12-13 (the override route only; tests.xml `WiseDebugTest_VehicleButtons`
+covers the rest).
 
 ### Effect Drivers: Suggestion Glow and Range Tint (`core/effects/`)
 

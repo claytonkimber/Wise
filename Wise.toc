@@ -51,6 +51,7 @@ core\blizzui\Apply.lua
 
 core\Filters.lua
 core\Polyfill.lua
+core\SpecialBarButtons.lua
 core\Compat121.lua
 core\Text.lua
 core\Retoken.lua

@@ -899,11 +899,20 @@ local function buildNodeStates(nodes)
 			)
 		local c = node.condition or (a and a.conditions) or ""
 		if c:find("possessbar", 1, true) and not c:find("bonusbar", 1, true) then
-			c = "[possessbar][bonusbar:5]"
+			c = Wise.SpecialBar.POSSESS_CONDITIONS
 		end
-		if c == "[overridebar]" or c:find("vehicleui", 1, true) or (isSpecialBar and c == "") then
-			c = (a and (a.value == "possessbar" or (v and v >= 121 and v <= 132))) and "[possessbar][bonusbar:5]"
-				or "[overridebar][canexitvehicle]"
+		-- Normalise every legacy override/vehicle spelling to the one canonical
+		-- condition, including the [canexitvehicle] form saved Aug-Dec 2026
+		-- (core/SpecialBarButtons.lua explains why it missed locked-in vehicles).
+		if
+			c == "[overridebar]"
+			or c:find("vehicleui", 1, true)
+			or (isSpecialBar and (c == "" or c:find("canexitvehicle", 1, true)))
+		then
+			-- 121-132 and 145-156 are both possess slots (GetSecureAttributes agrees).
+			local isPossess = a
+				and (a.value == "possessbar" or (v and ((v >= 121 and v <= 132) or (v >= 145 and v <= 156))))
+			c = isPossess and Wise.SpecialBar.POSSESS_CONDITIONS or Wise.SpecialBar.OVERRIDE_CONDITIONS
 		end
 		nodeStates[i] = {
 			type = a and a.type,

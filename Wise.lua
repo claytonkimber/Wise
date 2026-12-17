@@ -1617,7 +1617,8 @@ function frame:OnEvent(event, arg1)
 				end
 
 				-- One-time migration: update special bar (override / possess) states to carry
-				-- [canexitvehicle] / [bonusbar:5] and exclusive=true, then recompile graphs so fallback
+				-- [vehicleui] / [bonusbar:5] and exclusive=true (Wise.SpecialBar.OVERRIDE_CONDITIONS;
+				-- it wrote [canexitvehicle] until migration V9 replaced that), then recompile graphs so fallback
 				-- class spells properly inherit negation of vehicle states and slots 7/8 bind properly.
 				if not WiseDB.migrations.specialBarVehicleExclusivityV3 then
 					if Wise.RepairCompiledSlotFromGraph and WiseDB.groups then
@@ -1642,10 +1643,10 @@ function frame:OnEvent(event, arg1)
 													entry.exclusive = true
 												end
 												if a.conditions == "[overridebar]" or (a.conditions and a.conditions:find("vehicleui", 1, true)) or a.conditions == "" or not a.conditions then
-													a.conditions = "[overridebar][canexitvehicle]"
+													a.conditions = Wise.SpecialBar.OVERRIDE_CONDITIONS
 												end
 												if entry and (entry.condition == "[overridebar]" or (entry.condition and entry.condition:find("vehicleui", 1, true)) or entry.condition == "" or not entry.condition) then
-													entry.condition = "[overridebar][canexitvehicle]"
+													entry.condition = Wise.SpecialBar.OVERRIDE_CONDITIONS
 												end
 											elseif isPos then
 												a.exclusive = true
@@ -1805,6 +1806,29 @@ function frame:OnEvent(event, arg1)
 					WiseDB.migrations.targetingMacroRecompileV8 = true
 					if recovered > 0 then
 						Wise:DebugPrint("Recompiled " .. recovered .. " slot(s) for targeting-macro recovery V8")
+					end
+				end
+			end
+
+			-- Migration V9: override-bar states saved Aug-Dec 2026 carry
+			-- [overridebar][canexitvehicle]. [canexitvehicle] is false on any vehicle
+			-- you can't leave, so the slot's visibility driver, built from these
+			-- stored conditions, hid it there. The repair
+			-- (Wise.SpecialBar.MigrateLegacyConditions, core/SpecialBarButtons.lua)
+			-- rewrites them in both saved shapes and recompiles graph slots so their
+			-- macros click Wise's own vehicle and override buttons. Guarded only by
+			-- its own flag, like V6-V8, so it runs on existing profiles.
+			if not WiseDB.migrations.specialBarVehicleUIV9 then
+				if Wise.SpecialBar and WiseDB.groups then
+					local rewritten, recompiled = Wise.SpecialBar.MigrateLegacyConditions(WiseDB.groups)
+					WiseDB.migrations.specialBarVehicleUIV9 = true
+					if rewritten > 0 or recompiled > 0 then
+						Wise:DebugPrint(
+							("Vehicle bar fix V9: rewrote %d override condition(s), recompiled %d slot(s)"):format(
+								rewritten,
+								recompiled
+							)
+						)
 					end
 				end
 			end
@@ -2299,6 +2323,8 @@ SlashCmdList["WISE"] = function(msg)
 		out(("  [overridebar] = %s"):format(cond("[overridebar]")))
 		out(("  [possessbar]  = %s"):format(cond("[possessbar]")))
 		out(("  [vehicleui]   = %s"):format(cond("[vehicleui]")))
+		-- False on vehicles you can't leave: why it must not gate vehicle buttons.
+		out(("  [canexitvehicle] = %s"):format(cond("[canexitvehicle]")))
 		out(("  [bonusbar:1..5] = %s"):format(cond("[bonusbar:1][bonusbar:2][bonusbar:3][bonusbar:4][bonusbar:5]")))
 		out(("  [extrabar]    = %s"):format(cond("[extrabar]")))
 		out(("  GetActionBarPage() = %s"):format(tostring(GetActionBarPage and GetActionBarPage())))
@@ -2376,40 +2402,108 @@ SlashCmdList["WISE"] = function(msg)
 			out("  OverrideActionBarButton1 frame is NOT found")
 		end
 
-		-- Scan through page 20 (slot 240): 12.0.7 places the override page at index
-		-- 18 (slots 205-216), which the old 121-180 cap silently missed.
-		out("--- override slots scan (121-240) ---")
-		local anySlot = false
-		for slot = 121, 240 do
-			local aType, id, sub = GetActionInfo(slot)
-			if aType then
-				anySlot = true
-				out(
-					("  slot %d: %s id=%s sub=%s tex=%s"):format(
-						slot,
-						tostring(aType),
-						tostring(id),
-						tostring(sub),
-						tostring(GetActionTexture(slot))
-					)
-				)
+		-- Wise's own click targets (core/SpecialBarButtons.lua): the slot each one
+		-- fires and what is in it right now. A vehicle uses the vehicle buttons,
+		-- a plain override bar the override buttons.
+		if Wise.SpecialBar then
+			for _, prefix in ipairs({ Wise.SpecialBar.VEHICLE_PREFIX, Wise.SpecialBar.OVERRIDE_PREFIX }) do
+				for i = 1, 3 do
+					local name = prefix .. i
+					local proxy = _G[name]
+					if proxy then
+						local act = proxy:GetAttribute("action")
+						out(
+							("  %s: type=%s action=%s -> %s id=%s tex=%s"):format(
+								name,
+								tostring(proxy:GetAttribute("type")),
+								tostring(act),
+								tostring(act and select(1, GetActionInfo(act))),
+								tostring(act and select(2, GetActionInfo(act))),
+								tostring(act and GetActionTexture(act))
+							)
+						)
+					else
+						out(("  %s frame is NOT found (created out of combat)"):format(name))
+					end
+				end
+			end
+			out("  override button 1 macro:")
+			for line in Wise.SpecialBar.BuildOverrideClickLines(1, ""):gmatch("[^\n]+") do
+				out("    " .. line)
 			end
 		end
-		if not anySlot then
-			out("  (all scanned override slots 121-240 are EMPTY right now)")
+
+		-- Scan the base ids 121-156, then each special page's 12 slots, read live.
+		-- The pages move between patches: 12.0.7 had override 18 (slots 205-216),
+		-- live 12.1.7 has vehicle 31, temp shapeshift 32 and override 33 (slots
+		-- 361-396), past the fixed 121-240 scan this used to do.
+		local perPage = NUM_ACTIONBAR_BUTTONS or 12
+		local ranges = { { "base ids", 121, 156 } }
+		for _, p in ipairs({
+			{ "vehicle", "GetVehicleBarIndex" },
+			{ "temp shapeshift", "GetTempShapeshiftBarIndex" },
+			{ "override", "GetOverrideBarIndex" },
+		}) do
+			local get = C_ActionBar and C_ActionBar[p[2]] or _G[p[2]]
+			local pg = get and tonumber(get())
+			if pg and pg > 0 then
+				local first = (pg - 1) * perPage + 1
+				ranges[#ranges + 1] = { ("%s page %d"):format(p[1], pg), first, first + perPage - 1 }
+			end
+		end
+		out("--- special bar slots ---")
+		for _, r in ipairs(ranges) do
+			local label, first, last = r[1], r[2], r[3]
+			local anySlot = false
+			for slot = first, last do
+				local aType, id, sub = GetActionInfo(slot)
+				if aType then
+					anySlot = true
+					out(
+						("  slot %d (%s): %s id=%s sub=%s tex=%s"):format(
+							slot,
+							label,
+							tostring(aType),
+							tostring(id),
+							tostring(sub),
+							tostring(GetActionTexture(slot))
+						)
+					)
+				end
+			end
+			if not anySlot then
+				out(("  %s (%d-%d): empty"):format(label, first, last))
+			end
 		end
 
-		-- Auto-discover interfaces whose buttons carry an [overridebar] condition,
-		-- or the one named explicitly. Report the PARENT frame's resolved visibility
-		-- (this is what actually decides whether the bar appears) plus each button.
-		out("--- Wise interfaces with override buttons ---")
+		-- Auto-discover interfaces with override or vehicle buttons, or the one
+		-- named explicitly. A graph slot compiles to one macro whose own conditions
+		-- don't mention the bar, so its macro text is checked too. Report the PARENT
+		-- frame's resolved visibility (this is what actually decides whether the bar
+		-- appears) plus each button.
+		local function mentionsSpecialBar(s)
+			s = type(s) == "string" and s:lower()
+			return s
+				and (
+					s:find("overridebar", 1, true)
+					or s:find("vehicleui", 1, true)
+					or s:find("wiseoverridebtn", 1, true)
+					or s:find("wisevehiclebtn", 1, true)
+				)
+		end
+		out("--- Wise interfaces with override or vehicle buttons ---")
 		local found = 0
 		for name, f in pairs(Wise.frames or {}) do
 			if not arg or arg == "" or name == arg then
 				local matchButtons = {}
 				for i, btn in ipairs(f.buttons or {}) do
-					local c = btn.actionData and btn.actionData.conditions
-					if (arg and arg ~= "" and name == arg) or (c and c:lower():find("overridebar")) then
+					local ad = btn.actionData
+					local c = ad and ad.conditions
+					local inMacro = ad and mentionsSpecialBar(ad.macroText)
+					if (arg and arg ~= "" and name == arg) or mentionsSpecialBar(c) or inMacro then
+						if inMacro and not mentionsSpecialBar(c) then
+							c = (c and c ~= "" and (c .. " ") or "") .. "(bar named in its macro)"
+						end
 						matchButtons[#matchButtons + 1] = { i = i, btn = btn, c = c }
 					end
 				end
@@ -2456,7 +2550,7 @@ SlashCmdList["WISE"] = function(msg)
 			end
 		end
 		if found == 0 then
-			out("  (no interface found with [overridebar] buttons; pass exact name: /wise ovrdbg <name>)")
+			out("  (no interface found with override or vehicle buttons; pass exact name: /wise ovrdbg <name>)")
 		end
 		out("|cff00ccff[Wise override]|r ===== override diagnostic end (full text in WiseDB.lastOverrideDbg) =====")
 		WiseDB.lastOverrideDbg = table.concat(log, "\n")
