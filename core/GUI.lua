@@ -2952,6 +2952,16 @@ function Wise:GetRotationIcon(btn, childGroupName, nestMode)
 	return nil
 end
 
+-- Once an interface is dynamic, does it drop a slot while that slot is on
+-- cooldown? Unset hideOnCooldown means yes, which is what dynamic interfaces
+-- always did. Off keeps the slot, so its cooldown swipe shows (quest items in a
+-- dynamic ring vanished on every use before this setting existed). A Cooldown
+-- interface never drops one: it exists to show cooldowns. Callers check
+-- "dynamic" themselves, because nesting options can override a child's style.
+function Wise:HidesSlotsOnCooldown(group)
+	return group ~= nil and group.propertyType ~= "CooldownWiser" and group.hideOnCooldown ~= false
+end
+
 function Wise:UpdateGroupDisplay(name, instanceId, overrideOpts)
 	-- Protect against combat execution (SecureStateDriver, SetPoint, etc.)
 	if InCombatLockdown() then
@@ -2987,6 +2997,8 @@ function Wise:UpdateGroupDisplay(name, instanceId, overrideOpts)
 	if overrideOpts and overrideOpts.nestedInterfaceStyle and overrideOpts.nestedInterfaceStyle ~= "default" then
 		isDynamic = (overrideOpts.nestedInterfaceStyle == "dynamic")
 	end
+	-- Does this build drop slots that are on cooldown? See HidesSlotsOnCooldown.
+	local hideOnCooldown = isDynamic and Wise:HidesSlotsOnCooldown(group) or false
 
 	local mode = group.interaction or "toggle"
 
@@ -3877,13 +3889,11 @@ function Wise:UpdateGroupDisplay(name, instanceId, overrideOpts)
 						local isSpacer = (actionData.type == "misc" and actionData.value == "custom_macro")
 							and (actionData.name == "Empty" or (not actionData.macroText or actionData.macroText == ""))
 
-						-- Also check cooldowns for dynamic mode: hide on-cooldown actions
-						-- Skip for CooldownWiser — those interfaces exist to SHOW cooldowns
-						local isOnCooldown = false
-						if group.propertyType ~= "CooldownWiser" then
-							isOnCooldown = isKnown
-								and Wise:IsActionOnCooldown(actionData.type, actionData.value, actionData)
-						end
+						-- Hide on-cooldown actions unless this interface keeps them
+						-- (hideOnCooldown off, or a CooldownWiser).
+						local isOnCooldown = hideOnCooldown
+							and isKnown
+							and Wise:IsActionOnCooldown(actionData.type, actionData.value, actionData)
 
 						-- For dynamic groups, evaluate per-slot conditions (e.g. [extrabar], [zoneability])
 						-- to hide slots whose conditions are not currently met.
@@ -3958,10 +3968,9 @@ function Wise:UpdateGroupDisplay(name, instanceId, overrideOpts)
 				or actionData.alwaysKnown
 				or false
 			if isDynamic then
-				local isOnCooldown = false
-				if group.propertyType ~= "CooldownWiser" then
-					isOnCooldown = isKnown and Wise:IsActionOnCooldown(actionData.type, actionData.value, actionData)
-				end
+				local isOnCooldown = hideOnCooldown
+					and isKnown
+					and Wise:IsActionOnCooldown(actionData.type, actionData.value, actionData)
 				if shouldShow and isKnown and not isOnCooldown then
 					table.insert(actionsToShow, { data = actionData, known = true, categoryMatch = true, slot = i })
 				end
@@ -4060,13 +4069,17 @@ function Wise:UpdateGroupDisplay(name, instanceId, overrideOpts)
 								if childIsDynamic or isDynamic then
 									local isSpacer = (cData.type == "misc" and cData.value == "custom_macro")
 										and (cData.name == "Empty" or (not cData.macroText or cData.macroText == ""))
-									local isOnCD = false
-									if
-										(childGroup.propertyType ~= "CooldownWiser")
-										and (group.propertyType ~= "CooldownWiser")
-									then
-										isOnCD = cKnown and Wise:IsActionOnCooldown(cData.type, cData.value, cData)
-									end
+									-- Either side drops a slot on cooldown if it is dynamic and
+									-- hides cooldowns; a CooldownWiser on either side never does.
+									local hideCD = (
+										hideOnCooldown
+										or (childIsDynamic and Wise:HidesSlotsOnCooldown(childGroup))
+									)
+										and childGroup.propertyType ~= "CooldownWiser"
+										and group.propertyType ~= "CooldownWiser"
+									local isOnCD = hideCD
+										and cKnown
+										and Wise:IsActionOnCooldown(cData.type, cData.value, cData)
 									if cKnown and not isSpacer and not isOnCD then
 										table.insert(expanded, {
 											data = cData,
@@ -5577,7 +5590,9 @@ function Wise:UpdateGroupDisplay(name, instanceId, overrideOpts)
 		end
 		f._dynamicCondSnapshot = condSnapshot
 	end
-	-- Track cooldown & availability state for dynamic groups so slot add/remove happens promptly
+	-- Track cooldown & availability state for dynamic groups so slot add/remove happens promptly.
+	-- A group that keeps slots on cooldown (hideOnCooldown off) tracks availability only:
+	-- a cooldown starting or ending changes no slot there, so it must not force a rebuild.
 	if hasDynamicCooldowns then
 		local cdSnapshot = {}
 		if group.actions then
@@ -5588,7 +5603,7 @@ function Wise:UpdateGroupDisplay(name, instanceId, overrideOpts)
 							local isKnown = Wise:IsActionKnown(state.type, state.value)
 							local status = "unknown"
 							if isKnown then
-								local onCD = Wise:IsActionOnCooldown(state.type, state.value, state)
+								local onCD = hideOnCooldown and Wise:IsActionOnCooldown(state.type, state.value, state)
 								status = onCD and "cd" or "ready"
 							end
 							cdSnapshot[slotIdx] = status
@@ -5652,7 +5667,8 @@ function Wise:UpdateGroupDisplay(name, instanceId, overrideOpts)
 									local isKnown = Wise:IsActionKnown(state.type, state.value)
 									local status = "unknown"
 									if isKnown then
-										local onCD = Wise:IsActionOnCooldown(state.type, state.value, state)
+										local onCD = hideOnCooldown
+											and Wise:IsActionOnCooldown(state.type, state.value, state)
 										status = onCD and "cd" or "ready"
 									end
 									if status ~= f._dynamicCDSnapshot[slotIdx] then

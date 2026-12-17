@@ -1146,6 +1146,9 @@ not yet been seen live, so verify with a probe before building on them.**
   `ci.startTime` unread into `st.cdStart` and truth-test it outside any `pcall`.
   It now stores only cleaned numbers; a hidden start reads as 0, which means
   "no recast edge".
+- **`CleanSecretNumber` loses float precision** (it strips taint with a
+  `tonumber(tostring(v))` round trip). A test that compares a cleaned start time
+  with `==` fails at random; compare with a tolerance.
 
 ### Vehicle and Override Bars (`core/SpecialBarButtons.lua`)
 
@@ -1209,6 +1212,25 @@ boat's captured state on page 33). Three mutations were checked on 2026-12-06: a
 vehicle-first guard fails about 6. Verified in game on Open Sea Fishing's boat
 on 2026-12-13 (the override route only; tests.xml `WiseDebugTest_VehicleButtons`
 covers the rest).
+
+### Dynamic Interfaces Drop Slots on Cooldown (`Wise:HidesSlotsOnCooldown`)
+
+A dynamic interface drops a slot while it is on cooldown, unless the group sets
+`hideOnCooldown = false` (the "Hide slots on cooldown" option under Dynamic) or
+is a CooldownWiser. A dynamic ring also rebuilds in its `OnShow` out of combat
+(`core/GUI.lua`), so whatever a dynamic build drops is never seen when the ring
+opens. That is why quest items embedded in a dynamic ring "never showed a
+cooldown" (2026-12-05): they were not there.
+
+Four places in `UpdateGroupDisplay` must agree, and all of them go through
+`hideOnCooldown` / `Wise:HidesSlotsOnCooldown`: the main slot loop, the legacy
+`.buttons` loop, the embedded-interface expansion (either side may drop; a
+CooldownWiser on either side never does), and the `_dynamicCDSnapshot` that
+triggers rebuilds. With the option off the snapshot tracks availability only, so
+a cooldown starting or ending does not force a rebuild. Add any new
+cooldown-based filter through the same helper. Item cooldowns
+(`C_Item.GetItemCooldown`) are documented never-secret, so an item swipe also
+shows in combat. Test: `tests/dynamic_cooldown_slots.lua`.
 
 ### Effect Drivers: Suggestion Glow and Range Tint (`core/effects/`)
 
