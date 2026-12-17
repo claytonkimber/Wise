@@ -41,6 +41,8 @@ local FormatWiseCountdownText = CooldownUtil.FormatWiseCountdownText
 local GetWiseCountdownFormatter = CooldownUtil.GetWiseCountdownFormatter
 local SafeReadField = CooldownUtil.SafeReadField
 local CleanSecretNumber = CooldownUtil.CleanSecretNumber
+local SafeReadFlag = CooldownUtil.SafeReadFlag
+local ReadShownFlag = CooldownUtil.ReadShownFlag
 local COUNTDOWN_FORMAT_DEFAULT = CooldownUtil.COUNTDOWN_FORMAT_DEFAULT
 local COUNTDOWN_DECIMAL_THRESHOLD = CooldownUtil.COUNTDOWN_DECIMAL_THRESHOLD
 local storeCDCache = CooldownUtil.storeCDCache
@@ -190,11 +192,10 @@ end
 -- slot built before this existed behaves exactly as it used to.
 function Wise:ResolveMiscBarActionID(meta, baseSlot)
 	local idx = meta and tonumber(meta.overrideIndex) or 1
-	-- Clamp against the REAL override bar button count, not NUM_ACTIONBAR_BUTTONS
-	-- (12). An index past the last existing OverrideActionBarButton<N> resolves to
-	-- a plausible-looking action id here while the click path binds a frame that
-	-- doesn't exist — icon and tooltip look right, the button does nothing.
-	if not Wise:IsValidOverrideBarIndex(idx) then
+	-- Clamp to the same range the click path accepts. Clicks now go through Wise's
+	-- own buttons, which exist for all 12 indices (core/SpecialBarButtons.lua);
+	-- clamping tighter here would show button 1's icon on a button that fires N.
+	if not Wise.SpecialBar.IsValidIndex(idx) then
 		idx = 1
 	end
 	return Wise:ResolveBarActionID(baseSlot + (idx - 1))
@@ -631,7 +632,10 @@ Wise.CooldownUpdateFrame:SetScript("OnUpdate", function(self, elapsed)
 		-- Check if cooldown is finished
 		local finished = false
 		if secretMode then
-			finished = not (btn.cooldown and btn.cooldown:IsShown())
+			-- 12.1.7: IsShown() can itself be secret here. Unknown means keep
+			-- ticking: Blizzard's native text is drawing, and the next cooldown
+			-- event or combat end (numbers turn readable) settles it.
+			finished = ReadShownFlag(btn.cooldown) == false
 		else
 			finished = (rem <= 0)
 		end
@@ -1732,8 +1736,12 @@ function Wise:CreateGroupFrame(name, instanceId)
 			self.mouseAnchorLocked = not willFollow
 		end
 
-		-- Button manipulation (ClearAllPoints/SetPoint on secure buttons) is protected
+		-- Button manipulation (ClearAllPoints/SetPoint on secure buttons) is protected.
+		-- In combat the motion theme plays its fade only (core/effects/Motion.lua).
 		if InCombatLockdown() then
+			if Wise.Motion then
+				Wise.Motion:PlayOpen(self)
+			end
 			return
 		end
 
@@ -1755,20 +1763,17 @@ function Wise:CreateGroupFrame(name, instanceId)
 			end
 		end
 
-		local shouldAnimate = (group and group.animation) or (self.parentInstanceId and self.parentAnimation)
-		if shouldAnimate then
-			-- Animate: slide buttons from center to target
-			-- Nested children inherit animation setting from parent
-			Wise:PlaySlideAnimation(self, true)
-		else
-			-- No animation: place buttons directly at target positions
-			for _, btn in ipairs(self.buttons or {}) do
-				if btn:IsShown() then
-					btn:ClearAllPoints()
-					btn:SetPoint("CENTER", btn.targetX or 0, btn.targetY or 0)
-				end
+		-- Buttons rest at their slots; the motion theme animates away from and
+		-- back to them (core/effects/Motion.lua), and nested rings use their
+		-- parent's theme unless they have their own.
+		for _, btn in ipairs(self.buttons or {}) do
+			if btn:IsShown() then
+				btn:SetScale(1)
+				btn:ClearAllPoints()
+				btn:SetPoint("CENTER", btn.targetX or 0, btn.targetY or 0)
 			end
 		end
+		local shouldAnimate = Wise.Motion and Wise.Motion:PlayOpen(self)
 
 		-- Fix for button selection on spawn (OnEnter doesn't fire if appearing under mouse)
 		-- Skip if animating, as movement will naturally trigger OnEnter
@@ -1837,8 +1842,11 @@ function Wise:CreateGroupFrame(name, instanceId)
 			return
 		end
 
-		local group = WiseDB.groups[self.groupName]
-		local shouldAnimateClose = (group and group.animation) or (self.parentInstanceId and self.parentAnimation)
+		local shouldAnimateClose = Wise.Motion and Wise.Motion:WillAnimateClose(self)
+		if not shouldAnimateClose then
+			-- No close animation: end any open animation still running
+			Wise:StopSlideAnimations(self)
+		end
 		if shouldAnimateClose and not InCombatLockdown() then
 			-- Detect WoW-forced UI hide (quest dialogues, cutscenes, etc.)
 			-- UIParent is hidden during these events; fighting it with Show() causes
@@ -2340,22 +2348,18 @@ function Wise:GetSecureAttributes(actionData, conditions, barIndex)
 
 				local offset = (aNum >= 145 and aNum <= 156) and 144 or 120
 				local slotIdx = aNum - offset
-				local prefix = resolvedCond ~= "" and (resolvedCond .. " ") or ""
-				secureValue = "/click [canexitvehicle] OverrideActionBarButton"
-					.. slotIdx
-					.. "\n/click "
-					.. prefix
-					.. "ActionButton"
-					.. slotIdx
+				-- A possess vehicle raises [vehicleui] as well, with its abilities on
+				-- the vehicle page: that goes through Wise's own button first
+				-- (core/SpecialBarButtons.lua explains why not OverrideActionBarButtonN),
+				-- then ActionButtonN for a possess or bonus bar with no vehicle.
+				secureValue = Wise.SpecialBar.BuildPossessClickLines(slotIdx, resolvedCond)
 			else
-				if resolvedCond == "" or resolvedCond == "[overridebar]" or resolvedCond:find("vehicleui", 1, true) then
-					-- A skinned vehicle bar (e.g. Xeronia in Archival Assault) raises
-					-- [canexitvehicle] / [overridebar] — its actions sit on OverrideActionBarButtonN.
-					resolvedCond = "[overridebar][canexitvehicle]"
-				end
-				local prefix = resolvedCond ~= "" and (resolvedCond .. " ") or ""
+				-- Every vehicle (skinned or not, exitable or not) routes through
+				-- [vehicleui], a plain override bar through [overridebar]; each fires
+				-- its page's slot through Wise's own button. Any other condition on
+				-- the slot is merged into both routes (core/SpecialBarButtons.lua).
 				local ovrSlot = aNum - 132
-				secureValue = "/click " .. prefix .. "OverrideActionBarButton" .. ovrSlot
+				secureValue = Wise.SpecialBar.BuildOverrideClickLines(ovrSlot, resolvedCond)
 			end
 		elseif hasCond then
 			secureType = "macro"
@@ -2594,31 +2598,16 @@ function Wise:GetSecureAttributes(actionData, conditions, barIndex)
 				end
 			end
 		elseif aValue == "overridebar" then
-			secureType = "click"
-			secureAttr = "clickbutton"
-			-- miscBarIndex is clamped to NUM_ACTIONBAR_BUTTONS (12) for the main-bar
-			-- cases; the override bar is shorter, so re-clamp before naming a frame.
-			local ovrIdx = Wise:IsValidOverrideBarIndex(miscBarIndex) and miscBarIndex or 1
-			local overrideBtn = _G["OverrideActionBarButton" .. ovrIdx]
-			if overrideBtn then
-				secureValue = overrideBtn
-				if overrideBtn.GetName and overrideBtn:GetName() then
-					secureType = "macro"
-					secureAttr = "macrotext"
-					secureValue = "/click " .. overrideBtn:GetName()
-				end
-			end
+			-- Vehicle page first, then override page, through Wise's own buttons
+			-- (core/SpecialBarButtons.lua). They exist for all 12 indices, so no
+			-- clamp to Blizzard's shorter override bar is needed.
+			secureType = "macro"
+			secureAttr = "macrotext"
+			secureValue = Wise.SpecialBar.BuildOverrideClickLines(miscBarIndex, "")
 		elseif aValue == "possessbar" then
 			secureType = "macro"
 			secureAttr = "macrotext"
-			-- Two halves with DIFFERENT bounds: the [vehicleui] half clicks
-			-- OverrideActionBarButton<N> (override bar count), the [possessbar] half
-			-- clicks ActionButton<N> (12). Clamp each to its own frame's range.
-			local ovrIdx = miscBarIndex
-			secureValue = "/click [canexitvehicle] OverrideActionBarButton"
-				.. ovrIdx
-				.. "; [possessbar] ActionButton"
-				.. miscBarIndex
+			secureValue = Wise.SpecialBar.BuildPossessClickLines(miscBarIndex, "[possessbar]")
 		elseif aValue == "leave_vehicle" then
 			secureType = "macro"
 			secureAttr = "macrotext"
@@ -2794,6 +2783,50 @@ function Wise:EvaluateSlotConditions(states, conflictStrategy, btn, groupNameOve
 	end
 end
 
+-- True when a slot's display depends on its conditions: several states, or a
+-- single state that carries a condition (e.g. a lone [combat] potion).
+function Wise:SlotHasConditions(meta)
+	local states = meta and meta.states
+	if not states then
+		return false
+	end
+	if #states > 1 then
+		return true
+	end
+	local only = states[1]
+	return only and only.conditions and only.conditions ~= "" or false
+end
+
+-- Re-evaluate a conditional slot and grey/ungrey it when its match flips.
+-- Unmatched = the shown state is only a placeholder and a click casts nothing.
+-- Runs in combat too (visual only): a [combat] slot built out of combat is
+-- greyed at build and must light up here when combat starts. Returns the
+-- chosen state index.
+function Wise:RefreshSlotConditionMatch(btn, meta)
+	local chosen, hadMatch = Wise:EvaluateSlotConditions(meta.states, meta.conflictStrategy, btn)
+	-- Update whenever hadMatch flips, even if the chosen index is unchanged
+	-- (e.g. the fallback index equals the previously-matched index).
+	if hadMatch ~= meta.activeHadMatch then
+		meta.activeHadMatch = hadMatch
+		-- Keep isValid in sync so UpdateButtonUsability (which early-returns
+		-- on isValid==false) skips a placeholder and refines a real match.
+		-- States in meta.states are pre-filtered to known/allowed, so a match
+		-- is castable; usability coloring takes over from here when matched.
+		btn.isValid = hadMatch
+		btn.icon:SetDesaturated(not hadMatch)
+		btn.icon:SetAlpha(hadMatch and 1 or 0.5)
+		local vc = meta.visualClone or btn.visualClone
+		if vc and vc.icon then
+			vc.icon:SetDesaturated(not hadMatch)
+			vc.icon:SetAlpha(hadMatch and 1 or 0.5)
+		end
+		if hadMatch then
+			Wise:UpdateButtonUsability(btn)
+		end
+	end
+	return chosen
+end
+
 -- Helper: Find if a group is nested inside another group as an "interface" action.
 -- Returns parentName, parentGroup or nil if not nested.
 function Wise:GetParentInfo(groupName)
@@ -2967,6 +3000,16 @@ function Wise:GetRotationIcon(btn, childGroupName, nestMode)
 	return nil
 end
 
+-- Once an interface is dynamic, does it drop a slot while that slot is on
+-- cooldown? Unset hideOnCooldown means yes, which is what dynamic interfaces
+-- always did. Off keeps the slot, so its cooldown swipe shows (quest items in a
+-- dynamic ring vanished on every use before this setting existed). A Cooldown
+-- interface never drops one: it exists to show cooldowns. Callers check
+-- "dynamic" themselves, because nesting options can override a child's style.
+function Wise:HidesSlotsOnCooldown(group)
+	return group ~= nil and group.propertyType ~= "CooldownWiser" and group.hideOnCooldown ~= false
+end
+
 function Wise:UpdateGroupDisplay(name, instanceId, overrideOpts)
 	-- Protect against combat execution (SecureStateDriver, SetPoint, etc.)
 	if InCombatLockdown() then
@@ -3002,6 +3045,8 @@ function Wise:UpdateGroupDisplay(name, instanceId, overrideOpts)
 	if overrideOpts and overrideOpts.nestedInterfaceStyle and overrideOpts.nestedInterfaceStyle ~= "default" then
 		isDynamic = (overrideOpts.nestedInterfaceStyle == "dynamic")
 	end
+	-- Does this build drop slots that are on cooldown? See HidesSlotsOnCooldown.
+	local hideOnCooldown = isDynamic and Wise:HidesSlotsOnCooldown(group) or false
 
 	local mode = group.interaction or "toggle"
 
@@ -3892,13 +3937,11 @@ function Wise:UpdateGroupDisplay(name, instanceId, overrideOpts)
 						local isSpacer = (actionData.type == "misc" and actionData.value == "custom_macro")
 							and (actionData.name == "Empty" or (not actionData.macroText or actionData.macroText == ""))
 
-						-- Also check cooldowns for dynamic mode: hide on-cooldown actions
-						-- Skip for CooldownWiser — those interfaces exist to SHOW cooldowns
-						local isOnCooldown = false
-						if group.propertyType ~= "CooldownWiser" then
-							isOnCooldown = isKnown
-								and Wise:IsActionOnCooldown(actionData.type, actionData.value, actionData)
-						end
+						-- Hide on-cooldown actions unless this interface keeps them
+						-- (hideOnCooldown off, or a CooldownWiser).
+						local isOnCooldown = hideOnCooldown
+							and isKnown
+							and Wise:IsActionOnCooldown(actionData.type, actionData.value, actionData)
 
 						-- For dynamic groups, evaluate per-slot conditions (e.g. [extrabar], [zoneability])
 						-- to hide slots whose conditions are not currently met.
@@ -3973,10 +4016,9 @@ function Wise:UpdateGroupDisplay(name, instanceId, overrideOpts)
 				or actionData.alwaysKnown
 				or false
 			if isDynamic then
-				local isOnCooldown = false
-				if group.propertyType ~= "CooldownWiser" then
-					isOnCooldown = isKnown and Wise:IsActionOnCooldown(actionData.type, actionData.value, actionData)
-				end
+				local isOnCooldown = hideOnCooldown
+					and isKnown
+					and Wise:IsActionOnCooldown(actionData.type, actionData.value, actionData)
 				if shouldShow and isKnown and not isOnCooldown then
 					table.insert(actionsToShow, { data = actionData, known = true, categoryMatch = true, slot = i })
 				end
@@ -4075,13 +4117,17 @@ function Wise:UpdateGroupDisplay(name, instanceId, overrideOpts)
 								if childIsDynamic or isDynamic then
 									local isSpacer = (cData.type == "misc" and cData.value == "custom_macro")
 										and (cData.name == "Empty" or (not cData.macroText or cData.macroText == ""))
-									local isOnCD = false
-									if
-										(childGroup.propertyType ~= "CooldownWiser")
-										and (group.propertyType ~= "CooldownWiser")
-									then
-										isOnCD = cKnown and Wise:IsActionOnCooldown(cData.type, cData.value, cData)
-									end
+									-- Either side drops a slot on cooldown if it is dynamic and
+									-- hides cooldowns; a CooldownWiser on either side never does.
+									local hideCD = (
+										hideOnCooldown
+										or (childIsDynamic and Wise:HidesSlotsOnCooldown(childGroup))
+									)
+										and childGroup.propertyType ~= "CooldownWiser"
+										and group.propertyType ~= "CooldownWiser"
+									local isOnCD = hideCD
+										and cKnown
+										and Wise:IsActionOnCooldown(cData.type, cData.value, cData)
 									if cKnown and not isSpacer and not isOnCD then
 										table.insert(expanded, {
 											data = cData,
@@ -4850,9 +4896,11 @@ function Wise:UpdateGroupDisplay(name, instanceId, overrideOpts)
 					or ic == 134400
 					or (type(ic) == "string" and ic:lower():find("inv_misc_questionmark", 1, true))
 			end
-			local canExit = CanExitVehicle and CanExitVehicle()
-			local overrideActive = (HasOverrideActionBar and HasOverrideActionBar()) or canExit
-			local vehicleActive = (HasVehicleActionBar and HasVehicleActionBar()) or canExit
+			-- Vehicle UI, not CanExitVehicle(): a quest vehicle that locks you in
+			-- is still a vehicle.
+			local inVehicleUI = UnitHasVehicleUI and UnitHasVehicleUI("player")
+			local overrideActive = HasOverrideActionBar and HasOverrideActionBar()
+			local vehicleActive = (HasVehicleActionBar and HasVehicleActionBar()) or inVehicleUI
 			local possessActive = (HasTempShapeshiftActionBar and HasTempShapeshiftActionBar())
 				or (C_ActionBar and C_ActionBar.IsPossessBarVisible and C_ActionBar.IsPossessBarVisible())
 				or (IsPossessBarVisible and IsPossessBarVisible())
@@ -5590,7 +5638,9 @@ function Wise:UpdateGroupDisplay(name, instanceId, overrideOpts)
 		end
 		f._dynamicCondSnapshot = condSnapshot
 	end
-	-- Track cooldown & availability state for dynamic groups so slot add/remove happens promptly
+	-- Track cooldown & availability state for dynamic groups so slot add/remove happens promptly.
+	-- A group that keeps slots on cooldown (hideOnCooldown off) tracks availability only:
+	-- a cooldown starting or ending changes no slot there, so it must not force a rebuild.
 	if hasDynamicCooldowns then
 		local cdSnapshot = {}
 		if group.actions then
@@ -5601,7 +5651,7 @@ function Wise:UpdateGroupDisplay(name, instanceId, overrideOpts)
 							local isKnown = Wise:IsActionKnown(state.type, state.value)
 							local status = "unknown"
 							if isKnown then
-								local onCD = Wise:IsActionOnCooldown(state.type, state.value, state)
+								local onCD = hideOnCooldown and Wise:IsActionOnCooldown(state.type, state.value, state)
 								status = onCD and "cd" or "ready"
 							end
 							cdSnapshot[slotIdx] = status
@@ -5665,7 +5715,8 @@ function Wise:UpdateGroupDisplay(name, instanceId, overrideOpts)
 									local isKnown = Wise:IsActionKnown(state.type, state.value)
 									local status = "unknown"
 									if isKnown then
-										local onCD = Wise:IsActionOnCooldown(state.type, state.value, state)
+										local onCD = hideOnCooldown
+											and Wise:IsActionOnCooldown(state.type, state.value, state)
 										status = onCD and "cd" or "ready"
 									end
 									if status ~= f._dynamicCDSnapshot[slotIdx] then
@@ -5745,6 +5796,12 @@ function Wise:UpdateGroupDisplay(name, instanceId, overrideOpts)
 							Wise:UpdateButtonUsability(btn)
 						end
 					elseif meta.actionType == "misc" and meta.actionValue == "custom_macro" then
+						-- A conditional custom macro (e.g. a [combat] mana-potion graph) never
+						-- reaches the conditional-slot branch below, so re-check its match here.
+						-- Without this a slot built out of combat stays greyed all fight.
+						if Wise:SlotHasConditions(meta) then
+							Wise:RefreshSlotConditionMatch(btn, meta)
+						end
 						-- Update Custom Macro
 						local mType, mVal, mIcon, mFeedback = Wise:ResolveMacroData(meta.actionData.macroText)
 						meta.pingFeedback = mFeedback
@@ -5765,9 +5822,10 @@ function Wise:UpdateGroupDisplay(name, instanceId, overrideOpts)
 								or ic == 134400
 								or (type(ic) == "string" and ic:lower():find("inv_misc_questionmark", 1, true))
 						end
-						local canExit = CanExitVehicle and CanExitVehicle()
-						local overrideActive = (HasOverrideActionBar and HasOverrideActionBar()) or canExit
-						local vehicleActive = (HasVehicleActionBar and HasVehicleActionBar()) or canExit
+						-- Vehicle UI, not CanExitVehicle(): see the initial icon path.
+						local inVehicleUI = UnitHasVehicleUI and UnitHasVehicleUI("player")
+						local overrideActive = HasOverrideActionBar and HasOverrideActionBar()
+						local vehicleActive = (HasVehicleActionBar and HasVehicleActionBar()) or inVehicleUI
 						local possessActive = (HasTempShapeshiftActionBar and HasTempShapeshiftActionBar())
 							or (C_ActionBar and C_ActionBar.IsPossessBarVisible and C_ActionBar.IsPossessBarVisible())
 							or (IsPossessBarVisible and IsPossessBarVisible())
@@ -5950,18 +6008,12 @@ function Wise:UpdateGroupDisplay(name, instanceId, overrideOpts)
 								vClone.icon:Hide()
 							end
 						end
-						-- Rebind clickbutton in case override bar appeared. Bind THIS
-						-- button's index, not always button 1.
+						-- Rebind with THIS button's index, not always button 1. Same
+						-- macro GetSecureAttributes builds (core/SpecialBarButtons.lua).
 						local ovrIdx = tonumber(meta.overrideIndex) or 1
-						local overrideBtn = _G["OverrideActionBarButton" .. ovrIdx]
-						if canSetAttrs and overrideBtn then
-							if overrideBtn.GetName and overrideBtn:GetName() then
-								btn:SetAttribute("type", "macro")
-								btn:SetAttribute("macrotext", "/click " .. overrideBtn:GetName())
-							else
-								btn:SetAttribute("type", "click")
-								btn:SetAttribute("clickbutton", overrideBtn)
-							end
+						if canSetAttrs and Wise.SpecialBar.IsValidIndex(ovrIdx) then
+							btn:SetAttribute("type", "macro")
+							btn:SetAttribute("macrotext", Wise.SpecialBar.BuildOverrideClickLines(ovrIdx, ""))
 						end
 						Wise:UpdateButtonCooldown(btn)
 						Wise:UpdateButtonUsability(btn)
@@ -5984,18 +6036,13 @@ function Wise:UpdateGroupDisplay(name, instanceId, overrideOpts)
 								vClone.icon:Hide()
 							end
 						end
-						-- Rebind clickbutton in case possess bar appeared (route to
-						-- OverrideActionBarButton<N> in vehicle, ActionButton<N> in possess)
-						if canSetAttrs then
-							local posIdx = tonumber(meta.overrideIndex) or 1
+						-- Rebind in case possess bar appeared: vehicle page through Wise's
+						-- own button in a vehicle, ActionButton<N> in possess. Same macro
+						-- GetSecureAttributes builds (core/SpecialBarButtons.lua).
+						local posIdx = tonumber(meta.overrideIndex) or 1
+						if canSetAttrs and Wise.SpecialBar.IsValidIndex(posIdx) then
 							btn:SetAttribute("type", "macro")
-							btn:SetAttribute(
-								"macrotext",
-								"/click [canexitvehicle] OverrideActionBarButton"
-									.. posIdx
-									.. "; [possessbar] ActionButton"
-									.. posIdx
-							)
+							btn:SetAttribute("macrotext", Wise.SpecialBar.BuildPossessClickLines(posIdx, "[possessbar]"))
 						end
 						Wise:UpdateButtonCooldown(btn)
 						Wise:UpdateButtonUsability(btn)
@@ -6026,42 +6073,8 @@ function Wise:UpdateGroupDisplay(name, instanceId, overrideOpts)
 						if canSetAttrs and nestMode ~= "jump" then
 							Wise:StoreChildActionsOnButton(btn, meta.actionValue, nestMode)
 						end
-					elseif
-						(meta.states and #meta.states > 1)
-						or (
-							meta.states
-							and #meta.states == 1
-							and meta.states[1]
-							and meta.states[1].conditions
-							and meta.states[1].conditions ~= ""
-						)
-					then
-						local chosen, hadMatch = Wise:EvaluateSlotConditions(meta.states, meta.conflictStrategy, btn)
-						-- Grey the icon when nothing currently matches: the displayed state is
-						-- only a placeholder and a click would cast nothing. Update desaturation
-						-- whenever hadMatch flips, even if the chosen index is unchanged (e.g. the
-						-- fallback index equals the previously-matched index).
-						if hadMatch ~= meta.activeHadMatch then
-							meta.activeHadMatch = hadMatch
-							-- Keep isValid in sync so UpdateButtonUsability (which early-returns
-							-- on isValid==false) skips a placeholder and refines a real match.
-							-- States in meta.states are pre-filtered to known/allowed, so a match
-							-- is castable; usability coloring takes over from here when matched.
-							btn.isValid = hadMatch
-							btn.icon:SetDesaturated(not hadMatch)
-							btn.icon:SetAlpha(hadMatch and 1 or 0.5)
-							local vc = meta.visualClone or btn.visualClone
-							if vc and vc.icon then
-								vc.icon:SetDesaturated(not hadMatch)
-								vc.icon:SetAlpha(hadMatch and 1 or 0.5)
-							end
-							-- Now that the slot matches, let usability coloring (usable /
-							-- OOM / on-cooldown) take over instead of leaving it flat-saturated.
-							-- Skipped while unmatched (the usability early-return guards isValid==false).
-							if hadMatch then
-								Wise:UpdateButtonUsability(btn)
-							end
-						end
+					elseif Wise:SlotHasConditions(meta) then
+						local chosen = Wise:RefreshSlotConditionMatch(btn, meta)
 						if chosen and chosen ~= meta.activeState then
 							meta.activeState = chosen
 							local state = meta.states[chosen]
@@ -6743,73 +6756,25 @@ function Wise:ApplyLayout(frame, type, count, groupName)
 	end
 end
 
+-- Legacy entry points, kept for callers outside this file. Ring motion now
+-- lives in core/effects/Motion.lua (themes in MotionThemes.lua).
 function Wise:StopSlideAnimations(frame)
-	for _, btn in ipairs(frame.buttons or {}) do
-		if btn.animGroup and btn.animGroup:IsPlaying() then
-			btn.animGroup:Stop()
-		end
+	if Wise.Motion then
+		Wise.Motion:Stop(frame)
 	end
 end
 
 function Wise:PlaySlideAnimation(frame, isOpening, onComplete)
-	-- Stop any in-flight animations to prevent closure/callback corruption
-	Wise:StopSlideAnimations(frame)
-
-	local animatingCount = 0
-	local completedCount = 0
-
-	for _, btn in ipairs(frame.buttons) do
-		if btn:IsShown() or not isOpening then
-			animatingCount = animatingCount + 1
-
-			if not btn.animGroup then
-				btn.animGroup = btn:CreateAnimationGroup()
-				btn.animTranslate = btn.animGroup:CreateAnimation("Translation")
-				btn.animTranslate:SetDuration(0.15)
-				btn.animTranslate:SetSmoothing("OUT")
-			end
-
-			if isOpening then
-				-- Opening: slide from center to target position
-				btn:ClearAllPoints()
-				btn:SetPoint("CENTER", 0, 0)
-				btn.animTranslate:SetOffset(btn.targetX or 0, btn.targetY or 0)
-				btn.animGroup:SetScript("OnFinished", function()
-					-- Skip button manipulation if in combat (secure frame protection)
-					if not InCombatLockdown() then
-						btn:ClearAllPoints()
-						btn:SetPoint("CENTER", btn.targetX or 0, btn.targetY or 0)
-					end
-					completedCount = completedCount + 1
-					if completedCount >= animatingCount and onComplete then
-						onComplete()
-					end
-				end)
-			else
-				-- Closing: slide from target position back to center
-				btn:ClearAllPoints()
-				btn:SetPoint("CENTER", btn.targetX or 0, btn.targetY or 0)
-				btn.animTranslate:SetOffset(-(btn.targetX or 0), -(btn.targetY or 0))
-				btn.animGroup:SetScript("OnFinished", function()
-					-- Skip button manipulation if in combat (secure frame protection)
-					if not InCombatLockdown() then
-						btn:ClearAllPoints()
-						btn:SetPoint("CENTER", 0, 0)
-					end
-					completedCount = completedCount + 1
-					if completedCount >= animatingCount and onComplete then
-						onComplete()
-					end
-				end)
-			end
-			btn.animGroup:Play()
+	if not Wise.Motion then
+		if onComplete then
+			onComplete()
 		end
+		return false
 	end
-
-	-- If no buttons to animate, call callback immediately
-	if animatingCount == 0 and onComplete then
-		onComplete()
+	if isOpening then
+		return Wise.Motion:PlayOpen(frame)
 	end
+	return Wise.Motion:PlayClose(frame, onComplete)
 end
 
 function Wise:ActivateGroup(name)
@@ -7056,6 +7021,85 @@ end
 
 -- Cooldown Update Functions
 
+-- Hoisted bodies for UpdateButtonCooldown's protected reads. That function runs
+-- for every button on every cooldown sweep, and each `pcall(function() ... end)`
+-- it used to contain allocated a fresh closure (plus its upvalues) per call --
+-- the dominant remaining source of combat garbage. pcall(f, a, b, ...) forwards
+-- arguments natively and allocates nothing, so every body here takes its inputs
+-- as parameters instead of capturing them. Any of them may receive secret
+-- numbers in combat; a throw is the caller's "unknown" signal, exactly as
+-- before.
+
+-- Strip taint from a cooldown pair; unknown (secret/unreadable) renders as no
+-- cooldown. See the comment at its call sites in UpdateButtonCooldown.
+local function stripCooldown(start, duration)
+	local s = CleanSecretNumber(start)
+	local d = CleanSecretNumber(duration)
+	return s or 0, d or 0
+end
+
+local function isPositive(d)
+	return d > 0
+end
+
+-- Aura timer -> cooldown (start, duration).
+local function auraStartDuration(expirationTime, duration)
+	return expirationTime - duration, duration
+end
+
+-- Is a numeric cooldown just the global cooldown?
+local function isGCDLength(start, duration, gcdDuration)
+	return start > 0
+		and duration > 0
+		and gcdDuration
+		and gcdDuration > 0
+		and math.abs(duration - gcdDuration) < 0.1
+end
+
+-- Is a numeric cooldown still running at `now`?
+local function cooldownRunning(start, duration, now)
+	return (start and start > 0) and (duration and duration > 0) and (now < (start + duration))
+end
+
+local function legacyCacheEquals(cache, start, duration, reverse)
+	return cache and cache.start == start and cache.duration == duration and cache.reverse == reverse
+end
+
+local function setLegacyCD(cdFrame, start, duration, reverse)
+	if cdFrame.SetReverse then
+		cdFrame:SetReverse(reverse == true)
+	end
+	cdFrame:SetCooldown(start, duration)
+end
+
+-- Legacy numeric path (action slots, items, misc): skip an unchanged tuple,
+-- otherwise apply it; if SetCooldown rejects the values, clear the swipe.
+-- storeCDCache reuses the frame's cache table instead of allocating one.
+local function applyLegacyCD(cdFrame, start, duration, reverse)
+	local okC, unchanged = pcall(legacyCacheEquals, cdFrame._wiseLastCD, start, duration, reverse)
+	if okC and unchanged then
+		return
+	end
+	if pcall(setLegacyCD, cdFrame, start, duration, reverse) then
+		storeCDCache(cdFrame, start, duration, reverse, "legacy")
+	else
+		cdFrame:SetCooldown(0, 0)
+		storeCDCache(cdFrame, 0, 0, false, "clear")
+	end
+end
+
+-- Player buff on the button's spell, by ID then by name. nil when absent.
+local function findPlayerAura(scanSpellID)
+	local aura = C_UnitAuras.GetPlayerAuraBySpellID(scanSpellID)
+	if not aura then
+		local spellName = C_Spell.GetSpellName(scanSpellID)
+		if spellName then
+			aura = C_UnitAuras.GetAuraDataBySpellName("player", spellName)
+		end
+	end
+	return aura
+end
+
 function Wise:UpdateButtonCooldown(btn)
 	if not btn or not btn.cooldown then
 		return
@@ -7108,12 +7152,7 @@ function Wise:UpdateButtonCooldown(btn)
 	-- secret. nil means "unknown", not "zero" — but the only consumer here is the
 	-- cooldown swipe, where an unknown cooldown must render as "no swipe", so we
 	-- collapse to 0 deliberately and visibly rather than by silent coercion.
-	local function stripCooldown(start, duration)
-		local s = CleanSecretNumber(start)
-		local d = CleanSecretNumber(duration)
-		-- Unknown (secret/unreadable) → render no cooldown.
-		return s or 0, d or 0
-	end
+	-- (stripCooldown itself is hoisted to file scope above this function.)
 
 	-- Apply cooldown swipe direction (default: non-reversed). Overlays below
 	-- may override this before calling SetCooldown with their own direction.
@@ -7131,12 +7170,22 @@ function Wise:UpdateButtonCooldown(btn)
 	local isOnGCD = false
 	-- start/duration captured for countdown text tracker (may be secret in combat)
 	local start, duration = 0, 0
+	-- NeverSecret "is it on cooldown?" answer, used when the widget's own
+	-- IsShown() comes back secret (12.1.7). nil = unknown.
+	local cdActiveFlag
 
 	if spellID and C_Spell.GetSpellCooldownDuration then
 		-- Detect GCD via isOnGCD field (secret-safe, no numeric comparison)
 		local cdInfo = C_Spell.GetSpellCooldown(spellID)
 		if cdInfo and cdInfo.isOnGCD == true then
 			isOnGCD = true
+		end
+		if cdInfo then
+			cdActiveFlag = SafeReadFlag(cdInfo, "isActive")
+			-- With the GCD hidden, a GCD-only cooldown renders nothing.
+			if cdActiveFlag and isOnGCD and not showGCD then
+				cdActiveFlag = false
+			end
 		end
 		-- Capture start/duration for countdown text (secret-safe: pcall in ticker)
 		if cdInfo then
@@ -7156,6 +7205,10 @@ function Wise:UpdateButtonCooldown(btn)
 		-- Charge spells use charge duration (tracks recharge, ignores GCD)
 		local chargeInfo = C_Spell.GetSpellCharges(spellID)
 		local isChargeSpell = chargeInfo ~= nil
+		if isChargeSpell then
+			-- The swipe tracks the recharge, so its flag is the one that counts.
+			cdActiveFlag = SafeReadFlag(chargeInfo, "isActive")
+		end
 
 		if isChargeSpell and C_Spell.GetSpellChargeDuration then
 			-- Override start/duration with the recharge timer. These numbers feed two
@@ -7317,13 +7370,8 @@ function Wise:UpdateButtonCooldown(btn)
 				end
 			end
 
-			local s = pcall(function()
-				if start > 0 and duration > 0 and gcdDuration and gcdDuration > 0 then
-					if math.abs(duration - gcdDuration) < 0.1 then
-						isGCD = true
-					end
-				end
-			end)
+			local gcdOk, gcdMatch = pcall(isGCDLength, start, duration, gcdDuration)
+			isGCD = gcdOk and gcdMatch == true
 
 			if isGCD and not showGCD then
 				start = 0
@@ -7339,53 +7387,10 @@ function Wise:UpdateButtonCooldown(btn)
 				end
 			end
 
-			local cache = btn.cooldown._wiseLastCD
-			local okC, unchanged = pcall(function()
-				return cache
-					and cache.start == start
-					and cache.duration == duration
-					and cache.reverse == cooldownSwipeReverse
-			end)
-			if not (okC and unchanged) then
-				local cdOk = pcall(function()
-					if btn.cooldown.SetReverse then
-						btn.cooldown:SetReverse(cooldownSwipeReverse == true)
-					end
-					btn.cooldown:SetCooldown(start, duration)
-				end)
-				if cdOk then
-					btn.cooldown._wiseLastCD =
-						{ start = start, duration = duration, reverse = cooldownSwipeReverse, source = "legacy" }
-				else
-					btn.cooldown:SetCooldown(0, 0)
-					btn.cooldown._wiseLastCD = { start = 0, duration = 0, reverse = false, source = "clear" }
-				end
-			end
+			applyLegacyCD(btn.cooldown, start, duration, cooldownSwipeReverse)
 
 			if visualClone and visualClone.cooldown then
-				local vCache = visualClone.cooldown._wiseLastCD
-				local okV, vUnchanged = pcall(function()
-					return vCache
-						and vCache.start == start
-						and vCache.duration == duration
-						and vCache.reverse == cooldownSwipeReverse
-				end)
-				if not (okV and vUnchanged) then
-					local cloneOk = pcall(function()
-						if visualClone.cooldown.SetReverse then
-							visualClone.cooldown:SetReverse(cooldownSwipeReverse == true)
-						end
-						visualClone.cooldown:SetCooldown(start, duration)
-					end)
-					if cloneOk then
-						visualClone.cooldown._wiseLastCD =
-							{ start = start, duration = duration, reverse = cooldownSwipeReverse, source = "legacy" }
-					else
-						visualClone.cooldown:SetCooldown(0, 0)
-						visualClone.cooldown._wiseLastCD =
-							{ start = 0, duration = 0, reverse = false, source = "clear" }
-					end
-				end
+				applyLegacyCD(visualClone.cooldown, start, duration, cooldownSwipeReverse)
 				visualClone.cooldown:Show()
 			end
 		end
@@ -7402,20 +7407,16 @@ function Wise:UpdateButtonCooldown(btn)
 		scanSpellID = itemSpellID
 	end
 
+	-- One aura lookup per sweep: the buff overlay and the stack-count pickup
+	-- below used to query the same aura twice (ID, then name fallback).
+	local playerAura, playerAuraLooked = nil, false
 	if showBuffs and scanSpellID then
-		local aura = C_UnitAuras.GetPlayerAuraBySpellID(scanSpellID)
-		if not aura then
-			local spellName = C_Spell.GetSpellName(scanSpellID)
-			if spellName then
-				aura = C_UnitAuras.GetAuraDataBySpellName("player", spellName)
-			end
-		end
+		local aura = findPlayerAura(scanSpellID)
+		playerAura, playerAuraLooked = aura, true
 
 		if aura and aura.expirationTime and aura.duration then
 			local isValidDur = false
-			local s1, res = pcall(function(d)
-				return d > 0
-			end, aura.duration)
+			local s1, res = pcall(isPositive, aura.duration)
 			if s1 then
 				isValidDur = res
 			else
@@ -7423,9 +7424,7 @@ function Wise:UpdateButtonCooldown(btn)
 			end
 
 			if isValidDur then
-				local s2, calcStart, calcDuration = pcall(function(e, d)
-					return e - d, d
-				end, aura.expirationTime, aura.duration)
+				local s2, calcStart, calcDuration = pcall(auraStartDuration, aura.expirationTime, aura.duration)
 				if s2 then
 					start = calcStart
 					duration = calcDuration
@@ -7448,12 +7447,9 @@ function Wise:UpdateButtonCooldown(btn)
 
 	-- Pick up stack count even when buff swipe overlay is off
 	if buffStacks == 0 and scanSpellID then
-		local aura = C_UnitAuras.GetPlayerAuraBySpellID(scanSpellID)
-		if not aura then
-			local spellName = C_Spell.GetSpellName(scanSpellID)
-			if spellName then
-				aura = C_UnitAuras.GetAuraDataBySpellName("player", spellName)
-			end
+		local aura = playerAura
+		if not playerAuraLooked then
+			aura = findPlayerAura(scanSpellID)
 		end
 		if aura then
 			buffStacks = aura.applications or aura.charges or 0
@@ -7476,9 +7472,7 @@ function Wise:UpdateButtonCooldown(btn)
 
 		if debuffAura and debuffAura.expirationTime and debuffAura.duration then
 			local isValidDur = false
-			local s1, res = pcall(function(d)
-				return d > 0
-			end, debuffAura.duration)
+			local s1, res = pcall(isPositive, debuffAura.duration)
 			if s1 then
 				isValidDur = res
 			else
@@ -7486,9 +7480,8 @@ function Wise:UpdateButtonCooldown(btn)
 			end
 
 			if isValidDur then
-				local s2, calcStart, calcDuration = pcall(function(e, d)
-					return e - d, d
-				end, debuffAura.expirationTime, debuffAura.duration)
+				local s2, calcStart, calcDuration =
+					pcall(auraStartDuration, debuffAura.expirationTime, debuffAura.duration)
 				if s2 then
 					start = calcStart
 					duration = calcDuration
@@ -7535,19 +7528,20 @@ function Wise:UpdateButtonCooldown(btn)
 	-- SetCooldownFromDurationObject may not be visible yet (async rendering).
 	local isActive = false
 	if usedDurationObject and not isBuffActive and not isDebuffActive then
-		isActive = btn.cooldown:IsShown()
+		-- 12.1.7: IsShown() can be secret; a truth test on it would throw.
+		local shown = ReadShownFlag(btn.cooldown)
+		if shown == nil then
+			shown = cdActiveFlag
+		end
+		isActive = shown == true
 		if not isActive then
-			local s, r = pcall(function()
-				return (start and start > 0) and (duration and duration > 0) and (GetTime() < (start + duration))
-			end)
+			local s, r = pcall(cooldownRunning, start, duration, GetTime())
 			if s and r then
 				isActive = true
 			end
 		end
 	else
-		local s, r = pcall(function()
-			return (start and start > 0) and (duration and duration > 0) and (GetTime() < (start + duration))
-		end)
+		local s, r = pcall(cooldownRunning, start, duration, GetTime())
 		if s then
 			isActive = r
 		end
@@ -8355,43 +8349,29 @@ eventFrame:RegisterEvent("ACTIONBAR_UPDATE_STATE")
 -- combat; touching them in an addon event handler taints the execution
 -- context, which then prevents Blizzard's ActionButton_UpdateCooldown from
 -- calling SetCooldown with those same secret values. By deferring to the
--- next frame via C_Timer.After(0, ...), Wise's cooldown work runs outside
--- the Blizzard event dispatch chain and cannot propagate taint.
-local pendingCooldownUpdate = false
-local pendingChargeUpdate = false
-scheduleCooldownUpdate = function()
-	if not pendingCooldownUpdate then
-		pendingCooldownUpdate = true
-		C_Timer.After(0, function()
-			pendingCooldownUpdate = false
-			Wise:UpdateAllCooldowns()
-		end)
-	end
-end
-local function scheduleChargeUpdate()
-	if not pendingChargeUpdate then
-		pendingChargeUpdate = true
-		C_Timer.After(0, function()
-			pendingChargeUpdate = false
-			Wise:UpdateAllCharges()
-		end)
-	end
-end
+-- frame through Wise.CreateCoalescer (a self-hiding OnUpdate, see Wise.lua),
+-- Wise's cooldown work runs outside the Blizzard event dispatch chain and
+-- cannot propagate taint.
+scheduleCooldownUpdate = Wise.CreateCoalescer(function()
+	Wise:UpdateAllCooldowns()
+end, "CoalesceCooldowns")
+local scheduleChargeUpdate = Wise.CreateCoalescer(function()
+	Wise:UpdateAllCharges()
+end, "CoalesceCharges")
 -- Usability/glow refresh is driven by UNIT_AURA (player+target), which fires many
 -- times per second in combat, plus SPELL_UPDATE_USABLE and the glow show/hide
 -- events. Running the full all-button usability+glow pass synchronously per event
 -- is wasted churn (and was re-triggering the proc glow every aura tick). Coalesce
 -- a burst into a single deferred pass (Rule 12 #2), same pattern as cooldowns.
-local pendingUsabilityUpdate = false
-local function scheduleUsabilityUpdate()
-	if not pendingUsabilityUpdate then
-		pendingUsabilityUpdate = true
-		C_Timer.After(0, function()
-			pendingUsabilityUpdate = false
-			Wise:UpdateAllUsability()
-		end)
-	end
-end
+local scheduleUsabilityUpdate = Wise.CreateCoalescer(function()
+	Wise:UpdateAllUsability()
+end, "CoalesceUsability")
+-- Checked/active state (forms, auras that light a button). Player UNIT_AURA is
+-- the most frequent combat event, and this used to run the full all-button
+-- state pass synchronously on every one of them.
+local scheduleStateUpdate = Wise.CreateCoalescer(function()
+	Wise:UpdateAllStates()
+end, "CoalesceStates")
 
 eventFrame:SetScript("OnEvent", function(self, event, unit)
 	if event == "UNIT_AURA" then
@@ -8407,7 +8387,7 @@ eventFrame:SetScript("OnEvent", function(self, event, unit)
 			scheduleUsabilityUpdate()
 		end
 		if unit == "player" then
-			Wise:UpdateAllStates()
+			scheduleStateUpdate()
 		end
 	elseif event == "PLAYER_TARGET_CHANGED" then
 		scheduleUsabilityUpdate()
@@ -8420,7 +8400,7 @@ eventFrame:SetScript("OnEvent", function(self, event, unit)
 	elseif event == "SPELL_ACTIVATION_OVERLAY_GLOW_SHOW" or event == "SPELL_ACTIVATION_OVERLAY_GLOW_HIDE" then
 		scheduleUsabilityUpdate()
 	elseif event == "UPDATE_SHAPESHIFT_FORM" or event == "ACTIONBAR_UPDATE_STATE" then
-		Wise:UpdateAllStates()
+		scheduleStateUpdate()
 	elseif event == "SPELL_UPDATE_CHARGES" then
 		scheduleChargeUpdate()
 		scheduleCooldownUpdate()
@@ -8439,7 +8419,6 @@ end)
 -- We run those closures only when a relevant game event fires, instead of
 -- polling 5x/sec forever. Refreshes are coalesced to once per frame so a burst
 -- of events (common on stance/spec change) costs a single pass.
-local pendingDynamicRefresh = false
 local function RefreshAllDynamicGroups()
 	local reg = Wise._dynamicGroups
 	if not reg then
@@ -8458,15 +8437,7 @@ local function RefreshAllDynamicGroups()
 		Wise._cpuExitStats.dynRefreshMs = (Wise._cpuExitStats.dynRefreshMs or 0) + (debugprofilestop() - tDyn)
 	end
 end
-local function scheduleDynamicRefresh()
-	if not pendingDynamicRefresh then
-		pendingDynamicRefresh = true
-		C_Timer.After(0, function()
-			pendingDynamicRefresh = false
-			RefreshAllDynamicGroups()
-		end)
-	end
-end
+local scheduleDynamicRefresh = Wise.CreateCoalescer(RefreshAllDynamicGroups, "CoalesceDynamicRefresh")
 Wise.ScheduleDynamicRefresh = scheduleDynamicRefresh
 
 -- Coalesced full rebuild for spec/spell changes. Unlike scheduleDynamicRefresh
@@ -8475,23 +8446,16 @@ Wise.ScheduleDynamicRefresh = scheduleDynamicRefresh
 -- invalidate the per-character graph macroText that the snapshot-diff can't see.
 -- SPELLS_CHANGED fires in bursts, so the deferred flag collapses a burst into a
 -- single pass instead of rebuilding every frame N times (Rule 12 #2).
-local pendingFullRebuild = false
-local function scheduleFullRebuild()
-	if not pendingFullRebuild then
-		pendingFullRebuild = true
-		C_Timer.After(0, function()
-			pendingFullRebuild = false
-			if InCombatLockdown() then
-				return -- UpdateGroupDisplay would defer anyway; combat-exit flush catches it
-			end
-			if Wise.frames then
-				for name in pairs(Wise.frames) do
-					Wise:UpdateGroupDisplay(name)
-				end
-			end
-		end)
+local scheduleFullRebuild = Wise.CreateCoalescer(function()
+	if InCombatLockdown() then
+		return -- UpdateGroupDisplay would defer anyway; combat-exit flush catches it
 	end
-end
+	if Wise.frames then
+		for name in pairs(Wise.frames) do
+			Wise:UpdateGroupDisplay(name)
+		end
+	end
+end, "CoalesceFullRebuild")
 
 local dynEventFrame = CreateFrame("Frame")
 dynEventFrame._wiseProfileName = "DynamicRefreshDriver"
@@ -8607,7 +8571,7 @@ dynEventFrame:SetScript("OnEvent", function(_, event, arg1)
 	-- SPELLS_CHANGED is spammy (fires repeatedly on load / talent / book changes)
 	-- and each rebuild runs the O(n^2) graph subset pass, so coalesce a burst into
 	-- ONE rebuild via the deferred flag in scheduleFullRebuild — the per-frame
-	-- C_Timer.After(0) collapses N events into a single all-frames pass (Rule 12 #2).
+	-- one-frame coalescer collapses N events into a single all-frames pass (Rule 12 #2).
 	if isFullRebuildEvent then
 		scheduleFullRebuild()
 		return

@@ -1,9 +1,9 @@
 -- modules/MacroPerPress.lua
 -- Experimental (2026-11-29): fit macros longer than WoW's 255-character
 -- macrotext cap by choosing, on each press, which lines go into the macrotext.
--- Off unless /wise perpress picks a mode. In line mode a red X on the button
--- shows when a press made now would leave something out (PerPress.Evaluate),
--- and /wise perpress test builds an interface to try it on.
+-- Off unless /wise perpress picks a mode. In line and auto modes a red X on the
+-- button shows when a press made now would leave something out
+-- (PerPress.CheckPress), and /wise perpress test builds an interface to try it on.
 --
 -- Why per press: since 11.0 a secure button runs only 255 characters of
 -- macrotext, and a macro button may not /click another button that runs a
@@ -11,7 +11,7 @@
 -- already rewrites "macrotext" on every press (RESOLVE_BLOCK, core/GUI.lua),
 -- so the text it writes can be chosen from a longer source.
 --
--- Two modes, both prepared out of combat and read by PerPress.BLOCK in the
+-- Three modes, all prepared out of combat and read by PerPress.BLOCK in the
 -- secure PreClick:
 --   "mod"  - one fitted text per modifier combination (none, shift, ctrl, alt
 --            and their mixes). Lines that need a modifier the press does not
@@ -22,6 +22,9 @@
 --            [help] and the rest. Gates are read before any line runs, so after
 --            a line that can change the target or form every later line is
 --            kept ungated (see STATE_CHANGERS).
+--   "auto" - mod for each combination whose text fits in 255, line for the
+--            rest. A combination where even the lines line mode always keeps
+--            are over 255 fits neither way; PerPress.ComboPlan names it.
 --
 -- Native "shift-macrotext" attributes were considered and not used: the client
 -- prefers a modifier-prefixed attribute over the plain "macrotext" that the
@@ -35,7 +38,7 @@ Wise.PerPress = PerPress
 
 local LIMIT = Wise.MACRO_TEXT_LIMIT or 255
 
-PerPress.MODES = { off = true, mod = true, line = true }
+PerPress.MODES = { off = true, mod = true, line = true, auto = true }
 
 function PerPress.GetMode()
 	local m = WiseDB and WiseDB.perPressMacros
@@ -195,6 +198,26 @@ PerPress.COMBOS = {
 	acs = { a = true, c = true, s = true },
 }
 
+-- The option string that names the combination held right now. BLOCK and
+-- CheckPress both use it, so the secure and insecure sides agree.
+local COMBO_PARSE =
+	"[mod:alt,mod:ctrl,mod:shift] acs; [mod:ctrl,mod:shift] cs; [mod:alt,mod:shift] as; [mod:alt,mod:ctrl] ac; [mod:shift] s; [mod:ctrl] c; [mod:alt] a; n"
+PerPress.COMBO_PARSE = COMBO_PARSE
+
+-- The combinations in the order they are reported, with names for chat and
+-- the macro editor.
+PerPress.COMBO_ORDER = { "n", "s", "c", "a", "cs", "as", "ac", "acs" }
+PerPress.COMBO_NAMES = {
+	n = "no modifier",
+	s = "Shift",
+	c = "Ctrl",
+	a = "Alt",
+	cs = "Ctrl+Shift",
+	as = "Alt+Shift",
+	ac = "Alt+Ctrl",
+	acs = "Alt+Ctrl+Shift",
+}
+
 local MOD_KEYS = { shift = "s", ctrl = "c", alt = "a" }
 
 -- true/false when a condition token is a modifier test this combination
@@ -239,6 +262,33 @@ local function GroupPossible(group, combo)
 		end
 	end
 	return true
+end
+
+-- Whether a [..] group is true on every press with this combination held: it
+-- holds only modifier tests the combination passes and target picks (@unit,
+-- target=unit), which choose a unit and test nothing. "[]" is always true.
+local function GroupCertain(group, combo)
+	for token in group:sub(2, -2):gmatch("[^,]+") do
+		local t = Trim(token):lower()
+		if t:sub(1, 1) ~= "@" and not t:match("^target=") and ModTokenValue(token, combo) ~= true then
+			return false
+		end
+	end
+	return true
+end
+
+-- Whether line mode keeps a line on every press with this combination held:
+-- the line has no gate, or one of its gate's groups is certain.
+local function GateCertain(gate, combo)
+	if gate == "" then
+		return true
+	end
+	for g in gate:gmatch("%b[]") do
+		if GroupCertain(g, combo) then
+			return true
+		end
+	end
+	return false
 end
 
 -- Whether a line can do anything when exactly this combination is held.
@@ -317,10 +367,59 @@ local function BuildModel(lines, gates)
 	return model
 end
 
+-- Each combination's text before fitting: the lines it can use.
+local function ModTexts(lines)
+	local texts = {}
+	for key, combo in pairs(PerPress.COMBOS) do
+		local kept = {}
+		for _, line in ipairs(lines) do
+			if PerPress.LinePossible(line, combo) then
+				kept[#kept + 1] = line
+			end
+		end
+		texts[key] = table.concat(kept, "\n")
+	end
+	return texts
+end
+
+-- How auto mode serves each combination of a macro, as plan[key] =
+-- { how, size, sure }:
+--   how  - "mod" when the lines the combination can use fit in 255, else
+--          "line", or "neither" when the lines line mode keeps on every such
+--          press (ungated, or a certain group, see GateCertain) already come
+--          to more than 255, so something is always dropped or cut.
+--   size - length of the combination's text by modifier.
+--   sure - length of those always-kept lines (0 when how is "mod").
+function PerPress.ComboPlan(text)
+	local lines = PerPress.Lines(text)
+	local gates = PerPress.LineGates(lines)
+	local texts = ModTexts(lines)
+	local plan = {}
+	for key, combo in pairs(PerPress.COMBOS) do
+		local size = string.len(texts[key])
+		local how, sure = "mod", 0
+		if size > LIMIT then
+			local count = 0
+			for j, line in ipairs(lines) do
+				if GateCertain(gates[j], combo) then
+					sure = sure + string.len(line) + ((count > 0) and 1 or 0)
+					count = count + 1
+				end
+			end
+			how = (sure > LIMIT) and "neither" or "line"
+		end
+		plan[key] = { how = how, size = size, sure = sure }
+	end
+	return plan
+end
+
 -- Attributes for one macro text, or nil when per-press handling is off or not
 -- needed (the text already fits). tag names the source: "s" for a slot's own
 -- macrotext, the state index for a multi-state slot's isa_macrotext_N.
--- Line mode also returns the model PerPress.Evaluate reads.
+-- Line mode, and auto mode when some combination goes line by line, also
+-- return the model PerPress.CheckPress reads. In auto mode the combinations
+-- that fit get a modifier text and the rest get none, which tells BLOCK to go
+-- line by line; when every combination fits the attributes are plain mod ones.
 function PerPress.BuildAttributes(text, tag, mode)
 	mode = mode or PerPress.GetMode()
 	if mode == "off" or type(text) ~= "string" then
@@ -330,31 +429,44 @@ function PerPress.BuildAttributes(text, tag, mode)
 	if string.len(table.concat(lines, "\n")) <= LIMIT then
 		return nil
 	end
-	local attrs = { ["isa_pp_mode_" .. tag] = mode }
-	if mode == "mod" then
-		for key, combo in pairs(PerPress.COMBOS) do
-			local kept = {}
-			for _, line in ipairs(lines) do
-				if PerPress.LinePossible(line, combo) then
-					kept[#kept + 1] = line
-				end
+	local attrs = {}
+	local fits
+	if mode == "mod" or mode == "auto" then
+		local texts = ModTexts(lines)
+		local allFit = true
+		fits = {}
+		for key, t in pairs(texts) do
+			if string.len(t) <= LIMIT then
+				fits[key] = true
+			else
+				allFit = false
 			end
-			attrs["isa_pp_mv_" .. tag .. "_" .. key] = Fit(table.concat(kept, "\n"))
 		end
-	else
-		local gates = PerPress.LineGates(lines)
-		attrs["isa_pp_n_" .. tag] = #lines
-		for j, line in ipairs(lines) do
-			local variants = PerPress.LineVariants(line)
-			attrs["isa_pp_v_" .. tag .. "_" .. j] = #variants
-			for k, v in ipairs(variants) do
-				attrs["isa_pp_l_" .. tag .. "_" .. j .. "_" .. k] = v
+		if mode == "mod" or allFit then
+			attrs["isa_pp_mode_" .. tag] = "mod"
+			for key, t in pairs(texts) do
+				attrs["isa_pp_mv_" .. tag .. "_" .. key] = Fit(t)
 			end
-			attrs["isa_pp_g_" .. tag .. "_" .. j] = gates[j]
+			return attrs
 		end
-		return attrs, BuildModel(lines, gates)
+		for key in pairs(fits) do
+			attrs["isa_pp_mv_" .. tag .. "_" .. key] = texts[key]
+		end
 	end
-	return attrs
+	attrs["isa_pp_mode_" .. tag] = mode
+	local gates = PerPress.LineGates(lines)
+	attrs["isa_pp_n_" .. tag] = #lines
+	for j, line in ipairs(lines) do
+		local variants = PerPress.LineVariants(line)
+		attrs["isa_pp_v_" .. tag .. "_" .. j] = #variants
+		for k, v in ipairs(variants) do
+			attrs["isa_pp_l_" .. tag .. "_" .. j .. "_" .. k] = v
+		end
+		attrs["isa_pp_g_" .. tag .. "_" .. j] = gates[j]
+	end
+	local model = BuildModel(lines, gates)
+	model.modFits = fits
+	return attrs, model
 end
 
 -- ============================================================================
@@ -420,6 +532,28 @@ function PerPress.Evaluate(model, parse, wantText)
 	return parts and table.concat(parts, "\n"), lostLine, lostWhat
 end
 
+-- What a press made now would leave out: the line number and what, or nil.
+-- In auto mode (the model has modFits) a combination that fits by modifier
+-- loses nothing; the third return is the combination when it went line by
+-- line. parse defaults to SecureCmdOptionParse.
+function PerPress.CheckPress(model, parse)
+	parse = parse or SecureCmdOptionParse
+	local combo
+	if model.modFits then
+		combo = parse(COMBO_PARSE)
+		if model.modFits[combo] then
+			return nil
+		end
+	end
+	local _, lostLine, lostWhat = PerPress.Evaluate(model, parse)
+	return lostLine, lostWhat, combo
+end
+
+-- Modes whose buttons can carry a line-mode model.
+local function ChecksLines(mode)
+	return mode == "line" or mode == "auto"
+end
+
 -- Buttons whose current source has a line-mode model, so the driver below has
 -- something to check.
 local tracked = {}
@@ -437,18 +571,17 @@ local function SetFailMark(btn, shown)
 end
 
 -- Shows or hides the red X on one button, and says in chat (once per distinct
--- case) what line mode leaves out and where.
-function PerPress.UpdateIndicator(btn)
+-- case) what the press leaves out and where. parse is for tests.
+function PerPress.UpdateIndicator(btn, parse)
 	local models = btn._wisePerPress
 	local model
 	if models then
 		local meta = Wise.buttonMeta and Wise.buttonMeta[btn]
 		model = models.s or models[(meta and meta.activeState) or 1]
 	end
-	local lostLine, lostWhat
-	if model and PerPress.GetMode() == "line" then
-		local _
-		_, lostLine, lostWhat = PerPress.Evaluate(model)
+	local lostLine, lostWhat, combo
+	if model and ChecksLines(PerPress.GetMode()) then
+		lostLine, lostWhat, combo = PerPress.CheckPress(model, parse)
 	end
 	SetFailMark(btn, lostLine ~= nil)
 	-- Only a change of case can need a chat line; skip the string work otherwise.
@@ -460,30 +593,44 @@ function PerPress.UpdateIndicator(btn)
 		local key = where .. "\n" .. lostLine .. "\n" .. lostWhat
 		if not warnedLoss[key] then
 			warnedLoss[key] = true
-			print(
-				string.format(
-					'|cff00ccffWise|r: per-press line mode leaves "%s" out of this press (%s, line %d): it does not fit in %d characters.',
-					lostWhat,
-					where,
-					lostLine,
-					LIMIT
+			if combo then
+				print(
+					string.format(
+						'|cff00ccffWise|r: per-press auto mode leaves "%s" out of this press with %s (%s, line %d): it fits in %d characters neither by modifier nor line by line.',
+						lostWhat,
+						PerPress.COMBO_NAMES[combo] or combo,
+						where,
+						lostLine,
+						LIMIT
+					)
 				)
-			)
+			else
+				print(
+					string.format(
+						'|cff00ccffWise|r: per-press line mode leaves "%s" out of this press (%s, line %d): it does not fit in %d characters.',
+						lostWhat,
+						where,
+						lostLine,
+						LIMIT
+					)
+				)
+			end
 		end
 	end
 	return lostLine, lostWhat
 end
 
 -- One gated driver for every tracked button (Rule 12 #4: [mod], mouseover and
--- [flying] have no complete set of events). It runs only while some button is
--- in line mode with per-press data, checks only visible buttons, and also
--- answers modifier and target events at once.
+-- [flying] have no complete set of events). It runs only while some button
+-- has a line-mode model (line mode, or auto mode with a combination that goes
+-- line by line), checks only visible buttons, and also answers modifier and
+-- target events at once.
 local driver = CreateFrame("Frame")
 driver:Hide()
 local POLL_SECONDS = 0.2
 local sincePoll = 0
 local function RefreshTracked()
-	if PerPress.GetMode() ~= "line" then
+	if not ChecksLines(PerPress.GetMode()) then
 		-- Mode changed without a rebuild reaching every button: clear and idle.
 		for btn in pairs(tracked) do
 			SetFailMark(btn, false)
@@ -569,7 +716,9 @@ end
 -- keeps only the lines the press can use: plain = Mark of the Wild on you,
 -- Shift = Rejuvenation, Ctrl = Regrowth, Alt = Wild Growth. Holding all three
 -- needs 297 characters, so line mode leaves Wild Growth out and the red X
--- shows. Spells are Restoration Druid ones.
+-- shows. Auto mode sends every other combination by modifier and only
+-- Alt+Ctrl+Shift line by line, where it fits neither way. Spells are
+-- Restoration Druid ones.
 PerPress.TEST_INTERFACE = "test"
 PerPress.TEST_KEY = "F5"
 PerPress.TEST_MACRO = table.concat({
@@ -670,7 +819,7 @@ function PerPress.CreateTestInterface()
 	end
 	print(
 		string.format(
-			'|cff00ccffWise|r: interface "%s" is on %s (per-press mode: %s). Plain press = Mark of the Wild on you, Shift = Rejuvenation, Ctrl = Regrowth, Alt = Wild Growth. A red X means line mode is leaving something out.',
+			'|cff00ccffWise|r: interface "%s" is on %s (per-press mode: %s). Plain press = Mark of the Wild on you, Shift = Rejuvenation, Ctrl = Regrowth, Alt = Wild Growth. A red X means the press is leaving something out.',
 			name,
 			key,
 			PerPress.GetMode()
@@ -686,10 +835,16 @@ end
 PerPress.BLOCK = [[
         do
             local _ppm = _rv_ref:GetAttribute("isa_pp_mode_" .. _pp_tag)
-            if _ppm == "mod" then
-                local _ppk = SecureCmdOptionParse("[mod:alt,mod:ctrl,mod:shift] acs; [mod:ctrl,mod:shift] cs; [mod:alt,mod:shift] as; [mod:alt,mod:ctrl] ac; [mod:shift] s; [mod:ctrl] c; [mod:alt] a; n")
+            if _ppm == "mod" or _ppm == "auto" then
+                -- One text per modifier combination. In auto mode a combination
+                -- over 255 has none, and the press goes line by line below.
+                local _ppk = SecureCmdOptionParse("]] .. COMBO_PARSE .. [[")
                 _pp_out = _rv_ref:GetAttribute("isa_pp_mv_" .. _pp_tag .. "_" .. _ppk)
-            elseif _ppm == "line" then
+                if _ppm == "auto" and _pp_out == nil then
+                    _ppm = "line"
+                end
+            end
+            if _ppm == "line" then
                 local _ppn = _rv_ref:GetAttribute("isa_pp_n_" .. _pp_tag) or 0
                 local _ppo = ""
                 for _ppj = 1, _ppn do

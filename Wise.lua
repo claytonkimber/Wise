@@ -67,20 +67,58 @@ function Wise:GetOverrideSpellID(spellID)
 	-- return tainted numbers post-combat. tonumber(n) on a number is identity, so
 	-- we route through tostring→tonumber to force a fresh, untainted value that is
 	-- safe to use as a table key or in comparisons.
+	--
+	-- The round-trip builds a string, and this runs for every spell button on both
+	-- the cooldown and the usability sweeps. Most spells have no override, so the
+	-- result equals the input: return the caller's own (clean) spellID then, and
+	-- only pay for the strip when the override really differs. A secret result
+	-- can't be compared (or stringified), so it falls back to the input too.
+	local result
 	if C_Spell and C_Spell.GetOverrideSpell then
-		local ok, result = pcall(C_Spell.GetOverrideSpell, spellID)
-		if ok and result then
-			return tonumber(tostring(result)) or spellID
+		local ok
+		ok, result = pcall(C_Spell.GetOverrideSpell, spellID)
+		if not ok then
+			return spellID
 		end
-		return spellID
 	elseif FindSpellOverrideByID then
-		local result = FindSpellOverrideByID(spellID)
-		if result then
-			return tonumber(tostring(result)) or spellID
-		end
+		result = FindSpellOverrideByID(spellID)
+	else
 		return spellID
 	end
-	return spellID
+	if not result or (issecretvalue and issecretvalue(result)) or result == spellID then
+		return spellID
+	end
+	return tonumber(tostring(result)) or spellID
+end
+
+-- One-frame coalescer: returns a schedule() function. Any number of schedule()
+-- calls before the next frame run `fn` once (AGENTS.md Rule 12 #2).
+--
+-- Replaces the `pending` flag + `C_Timer.After(0, function() ... end)` shape on
+-- the hot combat paths, which allocated a closure AND a timer object on every
+-- burst -- several times a frame in combat. Here the frame's shown state IS the
+-- pending flag: Show() on a shown frame does nothing, and the OnUpdate hides
+-- the frame before running `fn`, so:
+--   * nothing runs and nothing is allocated while idle;
+--   * work scheduled from inside `fn` (or by something `fn` triggers) re-arms
+--     for the following frame instead of being lost;
+--   * if `fn` throws, the frame is already hidden, so the next schedule()
+--     still works -- an error can never wedge the coalescer.
+-- Like C_Timer, OnUpdate runs outside Blizzard's event dispatch, which is what
+-- keeps Wise's secret-number cooldown reads from tainting Blizzard's handlers.
+-- `profileName` labels the frame for the /wise cpu probe. The frame is returned
+-- second so tests can drive its OnUpdate (the sim doesn't run OnUpdate itself).
+function Wise.CreateCoalescer(fn, profileName)
+	local f = CreateFrame("Frame")
+	f:Hide()
+	f._wiseProfileName = profileName
+	f:SetScript("OnUpdate", function(self)
+		self:Hide()
+		fn()
+	end)
+	return function()
+		f:Show()
+	end, f
 end
 
 function Wise:GetCastableMacroSpellName(spellID, fallbackName)
@@ -193,12 +231,34 @@ function Wise:UpdateCharacterInfo(sourceEvent)
 	end
 end
 
+-- The character facts the per-character slot filters (IsActionAllowed) read.
+-- A full rebuild is only owed again when one of these has changed.
+function Wise:GetRefreshSignature()
+	local ci = self.characterInfo or {}
+	return tostring(ci.class)
+		.. ":"
+		.. tostring(ci.specID)
+		.. ":"
+		.. tostring(ci.role)
+		.. ":"
+		.. tostring(ci.talentConfigID)
+end
+
 -- Force-refresh all displays, cooldowns, usability, and visual state.
 -- Called after spec changes and deferred talent loadouts to ensure nothing is stale.
 function Wise:ForceRefreshAllDisplays()
 	if InCombatLockdown() then
+		-- Secure frames can't be rebuilt in combat. Don't drop the request:
+		-- FlushCombatDeferredRefresh replays it on PLAYER_REGEN_ENABLED. Dropping
+		-- it left graph slots filtered for the OLD spec until a /reload whenever
+		-- the debounced spec refresh fired in combat. A Druid hits this every time:
+		-- swap to Guardian, pull, shift to Bear, and the shift restarts the
+		-- debounce, so the timer fires mid-fight.
+		self._refreshDeferredInCombat = true
 		return
 	end
+	self._refreshDeferredInCombat = nil
+	local signature = self:GetRefreshSignature()
 
 	-- Re-sync cooldown/utility wiser groups from Blizzard's viewer frames
 	if Wise.UpdateCooldownWiser then
@@ -233,6 +293,9 @@ function Wise:ForceRefreshAllDisplays()
 		if not ok then
 			error(err, 0)
 		end
+		-- Only a rebuild that finished counts. A failed one leaves the old
+		-- signature, so the next combat-deferred flush retries it.
+		self._lastRefreshSignature = signature
 	end
 
 	-- Refresh all real-time visual state
@@ -254,6 +317,23 @@ function Wise:ForceRefreshAllDisplays()
 	if Wise.UpdateInterfaceIcons then
 		Wise:UpdateInterfaceIcons()
 	end
+end
+
+-- Replays a ForceRefreshAllDisplays that was skipped in combat, once combat ends.
+-- Runs it only if the spec, role, class or talent loadout changed since the last
+-- full rebuild. Druids ask for a refresh on every in-combat form shift
+-- (UPDATE_SHAPESHIFT_FORMS), and a full rebuild after each of those fights would
+-- add a combat-exit hitch for nothing. Returns true if it rebuilt.
+function Wise:FlushCombatDeferredRefresh()
+	if not self._refreshDeferredInCombat or InCombatLockdown() then
+		return false
+	end
+	self._refreshDeferredInCombat = nil
+	if self:GetRefreshSignature() == self._lastRefreshSignature then
+		return false
+	end
+	self:ForceRefreshAllDisplays()
+	return true
 end
 
 -- IsGroupAvailable (Needs to be early for updates)
@@ -1579,7 +1659,8 @@ function frame:OnEvent(event, arg1)
 				end
 
 				-- One-time migration: update special bar (override / possess) states to carry
-				-- [canexitvehicle] / [bonusbar:5] and exclusive=true, then recompile graphs so fallback
+				-- [vehicleui] / [bonusbar:5] and exclusive=true (Wise.SpecialBar.OVERRIDE_CONDITIONS;
+				-- it wrote [canexitvehicle] until migration V9 replaced that), then recompile graphs so fallback
 				-- class spells properly inherit negation of vehicle states and slots 7/8 bind properly.
 				if not WiseDB.migrations.specialBarVehicleExclusivityV3 then
 					if Wise.RepairCompiledSlotFromGraph and WiseDB.groups then
@@ -1604,10 +1685,10 @@ function frame:OnEvent(event, arg1)
 													entry.exclusive = true
 												end
 												if a.conditions == "[overridebar]" or (a.conditions and a.conditions:find("vehicleui", 1, true)) or a.conditions == "" or not a.conditions then
-													a.conditions = "[overridebar][canexitvehicle]"
+													a.conditions = Wise.SpecialBar.OVERRIDE_CONDITIONS
 												end
 												if entry and (entry.condition == "[overridebar]" or (entry.condition and entry.condition:find("vehicleui", 1, true)) or entry.condition == "" or not entry.condition) then
-													entry.condition = "[overridebar][canexitvehicle]"
+													entry.condition = Wise.SpecialBar.OVERRIDE_CONDITIONS
 												end
 											elseif isPos then
 												a.exclusive = true
@@ -1771,6 +1852,29 @@ function frame:OnEvent(event, arg1)
 				end
 			end
 
+			-- Migration V9: override-bar states saved Aug-Dec 2026 carry
+			-- [overridebar][canexitvehicle]. [canexitvehicle] is false on any vehicle
+			-- you can't leave, so the slot's visibility driver, built from these
+			-- stored conditions, hid it there. The repair
+			-- (Wise.SpecialBar.MigrateLegacyConditions, core/SpecialBarButtons.lua)
+			-- rewrites them in both saved shapes and recompiles graph slots so their
+			-- macros click Wise's own vehicle and override buttons. Guarded only by
+			-- its own flag, like V6-V8, so it runs on existing profiles.
+			if not WiseDB.migrations.specialBarVehicleUIV9 then
+				if Wise.SpecialBar and WiseDB.groups then
+					local rewritten, recompiled = Wise.SpecialBar.MigrateLegacyConditions(WiseDB.groups)
+					WiseDB.migrations.specialBarVehicleUIV9 = true
+					if rewritten > 0 or recompiled > 0 then
+						Wise:DebugPrint(
+							("Vehicle bar fix V9: rewrote %d override condition(s), recompiled %d slot(s)"):format(
+								rewritten,
+								recompiled
+							)
+						)
+					end
+				end
+			end
+
 			if not WiseDB.migrations.scopeWaterfallBackfillV1 then
 				if Wise.MigrateGroupToActions and WiseDB.groups then
 					local checked = 0
@@ -1908,6 +2012,12 @@ function frame:OnEvent(event, arg1)
 			end
 		end)
 	elseif event == "PLAYER_REGEN_ENABLED" then
+		-- A full refresh skipped in combat after a spec/role/loadout change
+		-- (see FlushCombatDeferredRefresh). It rebuilds every group, so any
+		-- per-group pending updates are covered.
+		if Wise.FlushCombatDeferredRefresh and Wise:FlushCombatDeferredRefresh() then
+			Wise.pendingUpdates = nil
+		end
 		-- Process pending updates that were blocked during combat
 		if Wise.pendingUpdates then
 			local tPend = debugprofilestop()
@@ -2261,6 +2371,8 @@ SlashCmdList["WISE"] = function(msg)
 		out(("  [overridebar] = %s"):format(cond("[overridebar]")))
 		out(("  [possessbar]  = %s"):format(cond("[possessbar]")))
 		out(("  [vehicleui]   = %s"):format(cond("[vehicleui]")))
+		-- False on vehicles you can't leave: why it must not gate vehicle buttons.
+		out(("  [canexitvehicle] = %s"):format(cond("[canexitvehicle]")))
 		out(("  [bonusbar:1..5] = %s"):format(cond("[bonusbar:1][bonusbar:2][bonusbar:3][bonusbar:4][bonusbar:5]")))
 		out(("  [extrabar]    = %s"):format(cond("[extrabar]")))
 		out(("  GetActionBarPage() = %s"):format(tostring(GetActionBarPage and GetActionBarPage())))
@@ -2338,40 +2450,108 @@ SlashCmdList["WISE"] = function(msg)
 			out("  OverrideActionBarButton1 frame is NOT found")
 		end
 
-		-- Scan through page 20 (slot 240): 12.0.7 places the override page at index
-		-- 18 (slots 205-216), which the old 121-180 cap silently missed.
-		out("--- override slots scan (121-240) ---")
-		local anySlot = false
-		for slot = 121, 240 do
-			local aType, id, sub = GetActionInfo(slot)
-			if aType then
-				anySlot = true
-				out(
-					("  slot %d: %s id=%s sub=%s tex=%s"):format(
-						slot,
-						tostring(aType),
-						tostring(id),
-						tostring(sub),
-						tostring(GetActionTexture(slot))
-					)
-				)
+		-- Wise's own click targets (core/SpecialBarButtons.lua): the slot each one
+		-- fires and what is in it right now. A vehicle uses the vehicle buttons,
+		-- a plain override bar the override buttons.
+		if Wise.SpecialBar then
+			for _, prefix in ipairs({ Wise.SpecialBar.VEHICLE_PREFIX, Wise.SpecialBar.OVERRIDE_PREFIX }) do
+				for i = 1, 3 do
+					local name = prefix .. i
+					local proxy = _G[name]
+					if proxy then
+						local act = proxy:GetAttribute("action")
+						out(
+							("  %s: type=%s action=%s -> %s id=%s tex=%s"):format(
+								name,
+								tostring(proxy:GetAttribute("type")),
+								tostring(act),
+								tostring(act and select(1, GetActionInfo(act))),
+								tostring(act and select(2, GetActionInfo(act))),
+								tostring(act and GetActionTexture(act))
+							)
+						)
+					else
+						out(("  %s frame is NOT found (created out of combat)"):format(name))
+					end
+				end
+			end
+			out("  override button 1 macro:")
+			for line in Wise.SpecialBar.BuildOverrideClickLines(1, ""):gmatch("[^\n]+") do
+				out("    " .. line)
 			end
 		end
-		if not anySlot then
-			out("  (all scanned override slots 121-240 are EMPTY right now)")
+
+		-- Scan the base ids 121-156, then each special page's 12 slots, read live.
+		-- The pages move between patches: 12.0.7 had override 18 (slots 205-216),
+		-- live 12.1.7 has vehicle 31, temp shapeshift 32 and override 33 (slots
+		-- 361-396), past the fixed 121-240 scan this used to do.
+		local perPage = NUM_ACTIONBAR_BUTTONS or 12
+		local ranges = { { "base ids", 121, 156 } }
+		for _, p in ipairs({
+			{ "vehicle", "GetVehicleBarIndex" },
+			{ "temp shapeshift", "GetTempShapeshiftBarIndex" },
+			{ "override", "GetOverrideBarIndex" },
+		}) do
+			local get = C_ActionBar and C_ActionBar[p[2]] or _G[p[2]]
+			local pg = get and tonumber(get())
+			if pg and pg > 0 then
+				local first = (pg - 1) * perPage + 1
+				ranges[#ranges + 1] = { ("%s page %d"):format(p[1], pg), first, first + perPage - 1 }
+			end
+		end
+		out("--- special bar slots ---")
+		for _, r in ipairs(ranges) do
+			local label, first, last = r[1], r[2], r[3]
+			local anySlot = false
+			for slot = first, last do
+				local aType, id, sub = GetActionInfo(slot)
+				if aType then
+					anySlot = true
+					out(
+						("  slot %d (%s): %s id=%s sub=%s tex=%s"):format(
+							slot,
+							label,
+							tostring(aType),
+							tostring(id),
+							tostring(sub),
+							tostring(GetActionTexture(slot))
+						)
+					)
+				end
+			end
+			if not anySlot then
+				out(("  %s (%d-%d): empty"):format(label, first, last))
+			end
 		end
 
-		-- Auto-discover interfaces whose buttons carry an [overridebar] condition,
-		-- or the one named explicitly. Report the PARENT frame's resolved visibility
-		-- (this is what actually decides whether the bar appears) plus each button.
-		out("--- Wise interfaces with override buttons ---")
+		-- Auto-discover interfaces with override or vehicle buttons, or the one
+		-- named explicitly. A graph slot compiles to one macro whose own conditions
+		-- don't mention the bar, so its macro text is checked too. Report the PARENT
+		-- frame's resolved visibility (this is what actually decides whether the bar
+		-- appears) plus each button.
+		local function mentionsSpecialBar(s)
+			s = type(s) == "string" and s:lower()
+			return s
+				and (
+					s:find("overridebar", 1, true)
+					or s:find("vehicleui", 1, true)
+					or s:find("wiseoverridebtn", 1, true)
+					or s:find("wisevehiclebtn", 1, true)
+				)
+		end
+		out("--- Wise interfaces with override or vehicle buttons ---")
 		local found = 0
 		for name, f in pairs(Wise.frames or {}) do
 			if not arg or arg == "" or name == arg then
 				local matchButtons = {}
 				for i, btn in ipairs(f.buttons or {}) do
-					local c = btn.actionData and btn.actionData.conditions
-					if (arg and arg ~= "" and name == arg) or (c and c:lower():find("overridebar")) then
+					local ad = btn.actionData
+					local c = ad and ad.conditions
+					local inMacro = ad and mentionsSpecialBar(ad.macroText)
+					if (arg and arg ~= "" and name == arg) or mentionsSpecialBar(c) or inMacro then
+						if inMacro and not mentionsSpecialBar(c) then
+							c = (c and c ~= "" and (c .. " ") or "") .. "(bar named in its macro)"
+						end
 						matchButtons[#matchButtons + 1] = { i = i, btn = btn, c = c }
 					end
 				end
@@ -2418,7 +2598,7 @@ SlashCmdList["WISE"] = function(msg)
 			end
 		end
 		if found == 0 then
-			out("  (no interface found with [overridebar] buttons; pass exact name: /wise ovrdbg <name>)")
+			out("  (no interface found with override or vehicle buttons; pass exact name: /wise ovrdbg <name>)")
 		end
 		out("|cff00ccff[Wise override]|r ===== override diagnostic end (full text in WiseDB.lastOverrideDbg) =====")
 		WiseDB.lastOverrideDbg = table.concat(log, "\n")
@@ -2978,7 +3158,7 @@ SlashCmdList["WISE"] = function(msg)
 
 	if cmd == "perpress" then
 		-- Experimental: choose each press's macrotext for macros over 255
-		-- characters (modules/MacroPerPress.lua). off | mod | line
+		-- characters (modules/MacroPerPress.lua). off | auto | mod | line
 		local mode = (arg or ""):lower()
 		if mode == "test" and Wise.PerPress and Wise.PerPress.CreateTestInterface then
 			-- Builds the "test" interface on F5 (MacroPerPress.lua).
@@ -2998,7 +3178,7 @@ SlashCmdList["WISE"] = function(msg)
 		print(
 			"|cff00ccff[Wise]|r Per-press macros: "
 				.. (Wise.PerPress and Wise.PerPress.GetMode() or "unavailable")
-				.. " (/wise perpress off | mod | line | test)"
+				.. " (/wise perpress off | auto | mod | line | test)"
 		)
 		return
 	end

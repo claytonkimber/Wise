@@ -1,4 +1,4 @@
-## Interface: 120000, 120001, 120005, 120007, 120100, 120105, 16001
+## Interface: 120000, 120001, 120005, 120007, 120100, 120105, 120107, 16001
 ## Title: Wise
 ## Notes: A flexible action bar rework with smart features and account wide settings.
 ## Author: Wise
@@ -51,6 +51,7 @@ core\blizzui\Apply.lua
 
 core\Filters.lua
 core\Polyfill.lua
+core\SpecialBarButtons.lua
 core\Compat121.lua
 core\Text.lua
 core\Retoken.lua
@@ -81,6 +82,11 @@ core\effects\HoverIndication.lua
 # Keyed LibCustomGlow styles + the shared per-interface effect setting getter.
 # After OverlayGlow (its no-library fallback); before the drivers below.
 core\effects\StyledGlow.lua
+# Motion themes: theme data, the driver, then ring decor. Before GUI.lua,
+# whose ring OnShow/OnHide call Wise.Motion.
+core\effects\MotionThemes.lua
+core\effects\Motion.lua
+core\effects\MotionDecor.lua
 
 # Layout helpers (extracted from GUI.lua). Must load before GUI.lua, which
 # binds them as upvalues off Wise.Layout.
@@ -105,6 +111,7 @@ modules\Macro.lua
 modules\MacroPerPress.lua
 modules\Options.lua
 modules\Properties.lua
+modules\MotionPicker.lua
 # Nesting. Rules first (the legality matrix backs IsNestingAllowed); the rest
 # only attach methods to Wise, so the remaining order is presentational.
 modules\nesting\Rules.lua

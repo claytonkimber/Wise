@@ -130,6 +130,11 @@ function Wise:CreateOptionsFrame()
 
 	Wise.OptionsFrame = f
 	_G["WiseOptionsFrame"] = f
+
+	-- Opening animation from the global motion theme (core/effects/Motion.lua)
+	if Wise.Motion then
+		Wise.Motion:AttachPanel(f)
+	end
 	tinsert(UISpecialFrames, "WiseOptionsFrame")
 
 	-- ConsolePort integration: let its virtual cursor scan into this window

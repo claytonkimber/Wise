@@ -249,16 +249,12 @@ function Wise:UpdateIndicatorRules()
 end
 
 -- Coalesce event bursts: one scan on the next frame (AGENTS.md Rule 12 #2).
-local indicatorDirty = false
+-- Wise.CreateCoalescer allocates nothing per schedule (see Wise.lua).
+local scheduleIndicatorPass = Wise.CreateCoalescer(function()
+	Wise:UpdateIndicatorRules()
+end, "CoalesceIndicators")
 function Wise:ScheduleIndicatorUpdate()
-	if indicatorDirty then
-		return
-	end
-	indicatorDirty = true
-	C_Timer.After(0, function()
-		indicatorDirty = false
-		Wise:UpdateIndicatorRules()
-	end)
+	scheduleIndicatorPass()
 end
 
 local indicatorFrame = CreateFrame("Frame")

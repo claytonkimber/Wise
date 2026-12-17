@@ -487,7 +487,7 @@ Insecure UI updates are safe (Rule 10), but a `C_Timer.NewTicker` that re-runs a
 
 1. **Default to events.** Dynamic icon/cooldown/state refreshes are driven by a central event frame (`DynamicRefreshDriver` in `core/GUI.lua`). A group registers its refresh closure on `f._dynamicRefresh` + `Wise._dynamicGroups[f]`; the driver runs it only when a relevant event fires (`ACTIONBAR_*`, `UPDATE_*_ACTIONBAR`, `UPDATE_EXTRA_ACTIONBAR`, `SPELL_UPDATE_*`, `UPDATE_SHAPESHIFT_FORM`, `PLAYER_SPECIALIZATION_CHANGED`, `SPELLS_CHANGED`, `PLAYER_TARGET_CHANGED`, `UPDATE_MOUSEOVER_UNIT`, vehicle events, `BAG_UPDATE_COOLDOWN`). Add new dynamic state to the driver's event list, don't add a ticker.
 
-2. **Coalesce event bursts.** Many events fire together (stance + spec + bar swap on a single action). Funnel them through a one-frame-deferred `C_Timer.After(0)` flag so a burst costs one refresh pass, not N.
+2. **Coalesce event bursts.** Many events fire together (stance + spec + bar swap on a single action). Funnel them through `Wise.CreateCoalescer(fn, name)` (`Wise.lua`) so a burst costs one refresh pass, not N. It is a hidden frame whose shown state is the pending flag and whose `OnUpdate` hides itself before running `fn`: no allocation per schedule, nothing runs while idle, and a throwing `fn` can't wedge it. Don't write new `pending` + `C_Timer.After(0, function() ... end)` coalescers on combat paths: each schedule allocates a closure and a timer, and in combat that was several per frame. (One-off deferrals in the options GUI are fine as they are.)
 
 3. **Skip in combat, flush on exit.** Refreshes that touch secure attributes no-op in combat anyway — don't even schedule them while `InCombatLockdown()`; register `PLAYER_REGEN_ENABLED` to flush a single refresh on combat exit.
 
@@ -653,6 +653,7 @@ shipped `.zip`.
 - **Solid Backgrounds:** When creating solid backgrounds for UI frames in WoW using `BackdropTemplate`, use `Interface\Buttons\WHITE8X8` combined with `SetBackdropColor(r, g, b, a)` for a fully opaque, customizable background.
 - **Secure Custom Actions:** To execute arbitrary Lua code securely for custom actions in `core/GUI.lua`, they are implemented as macros by setting `secureType = "macro"`, `secureAttr = "macrotext"`, and using a `/run` command in `secureValue`.
 - **Edit Mode Positioning:** When dynamically changing a frame's anchor point during edit mode in `modules/editmode.lua`, the x/y offsets must be recalculated using `GetEffectiveScale()` relative to `UIParent`. Position calculations must use the proxy anchor's center (`f.Anchor:GetCenter()`) rather than the frame's geometric center.
+- **Edit Mode exit is not guaranteed to fire `EditMode.Exit`:** Blizzard's `EditModeManagerFrameMixin:ExitEditMode` sets `editModeActive = false` first and calls `EventRegistry:TriggerEvent("EditMode.Exit")` last, so any error in between (taint / secret values, likeliest when addon code started the close) hides the panel without the callback. `modules/editmode.lua` backs this up with `gameEditModeWatcher`, an OnUpdate frame shown only while the game's Edit Mode is on, that exits Wise once `IsEditModeActive()` goes false. Rejected: an `OnHide` HookScript. In wow-ui-sim, an error in the original handler stops the hooks after it (untested live, so don't rely on it). A lock-hide (`CheckHideAndLockEditMode`, e.g. Settings opened from Edit Mode) keeps `editModeActive` true and must not exit Wise. Close the panel with `EditModeManagerFrame.onCloseCallback()`, never a bare `HideUIPanel`: that runs `RevertAllChanges` and silently drops unsaved layout changes. In wow-ui-sim, `ShowUIPanel(EditModeManagerFrame)` fails; use `:Show()`/`:Hide()`.
 - **Main Options Frame:** `WiseOptionsFrame` is explicitly excluded from `UISpecialFrames` to ensure it remains open when other standard WoW panels are opened. Elements reacting to its visibility should utilize `HookScript("OnShow")` and `HookScript("OnHide")` on the frame directly.
 - **Slot Configurator overlay invariant:** the embedded slot configurator (`modules/Properties.lua`/`modules/SlotConfigurator.lua`) renders popups (condition picker, node properties, availability filter, icon picker) as separate right-half overlay hosts. **Exactly one overlay host may be visible at a time**, enforced by (1) a `HideAllConfiguratorOverlays()` helper called before any overlay shows itself, and (2) each popup opener clearing the *other* overlays' flags. The configurator's own chrome (header divider, toolbar) must also hide whenever any overlay flag is set, or it visually bleeds around the popup. When adding a new overlay, wire it into both mechanisms.
 
@@ -674,14 +675,16 @@ Slot Configurator "graph" nodes (`type="spell"`, `value=spellID`, `icon=textureI
 - **Icon resolution priority:** the bar button icon comes from `ResolveMacroData`/`GetActionIcon`, which can return `nil` for untalented/unknown spells (`C_Spell.GetSpellInfo` fails) — the stored **node icon is the ground-truth fallback** and must be carried through `FilterMacroTextForCharacter` (as `liveIcon`/`copy.icon`) to the button renderer, which prefers `actionData.icon` over the live-resolved icon.
 - **Override/possess-bar action nodes (`type="action"`, `value` = a raw slot number 121-156) store a literal placeholder icon** (`"Interface\Icons\INV_Misc_QuestionMark"`, numeric `134400`) because the real icon can only be known at runtime via `GetActionTexture()` once `HasOverrideActionBar()`/`HasVehicleActionBar()`/`HasTempShapeshiftActionBar()` is true (see `Wise:ResolveBarActionID`, `core/GUI.lua`). Any icon-priority code must treat this placeholder (both the numeric `134400` AND the `inv_misc_questionmark` path-string form) as "no real icon" and fall through to the next candidate — checking only one form re-introduces a `?` icon bug.
 - **The client runs only the first 255 characters of a secure button's `macrotext` and cuts mid-word, with no Lua error.** The cap is documented (warcraft.wiki.gg SecureActionButtonTemplate, since 11.0). The mid-word cut was inferred 2026-11-27, not probed: a saved 442-character compiled step cut at exactly 255 ends in `[nooverri`, and chat showed `Unknown macro option: overri` (the client strips `no` before the lookup). So that error can name a token that exists nowhere in SavedVariables. Canonical (all-class) compiled steps routinely exceed 255; the per-character filter usually brings them under, so a trim of canonical text means some path skipped the filter. `Wise:FitMacroTextForButton` (`modules/Macro.lua`, called from `GetSecureAttributes`) fits the text without cutting inside an option (rules below), prints once, and records `WiseDB.lastMacroTrim` with a stack. The secure RESOLVE_BLOCK stops stacking waterfall lines at 255.
-- **A macro button cannot `/click` a button that runs another macro.** The wiki's "macro" row reads "cannot /click buttons that would execute other macros" (read 2026-11-29; no patch given, forum posts date it to 11.0). So chaining hidden Wise buttons to get past 255 is closed. `/click` into Blizzard's action buttons still works (the override-bar lines rely on it).
+- **A macro button cannot `/click` a button that runs another macro.** The wiki's "macro" row reads "cannot /click buttons that would execute other macros" (read 2026-11-29; no patch given, forum posts date it to 11.0). So chaining hidden Wise buttons to get past 255 is closed. `/click` into a button whose type is `action` still works: Blizzard's action buttons, and Wise's own `WiseVehicleBtnN`/`WiseOverrideBtnN`, which the override-bar lines rely on (see "Vehicle and Override Bars").
 - **Over-255 fitting, as of 2026-11-29:** `FitMacroText` first strips trailing spaces and a bare `#showtooltip`, then keeps whole lines, and of the first line that does not fit keeps its leading `;` options (`/cast`, `/use`, `/castsequence`, `/castrandom`, `/userandom` only; never `/run`). Dropping the whole line instead broke Lifebloom on the Resto mouse-wheel button, which the older mid-word cut had kept working by accident.
-- **Per-press macrotext is experimental** (`modules/MacroPerPress.lua`, `/wise perpress off|mod|line`, off by default). It picks each press's text inside RESOLVE_BLOCK from a source over 255 characters. Native modifier attributes (`shift-macrotext`) were rejected: the client prefers them over the plain `macrotext` the PreClick writes, so the two would fight, and whether each gets its own 255 is undocumented. Line mode reads every gate before any line runs, so lines after a target, focus or form change are kept ungated. Offline simulation matched the uncapped macro in all 24 test cases. Not yet verified in game, including the in-combat rewrite (tests.xml `WiseDebugTest_PerPressMacros`, and `/wise perpress test`, which builds a "test" interface on F5).
-  - **Line mode's selection exists twice and the copies must agree.** `PerPress.BLOCK` runs in the secure PreClick and cannot report what it left out. `PerPress.Evaluate` repeats the selection in normal Lua with the same `SecureCmdOptionParse`, and drives the red X (`ppFailMark`) and its chat line. `tests/per_press_macros.lua` compares the two texts; change both or neither.
+- **Per-press macrotext is experimental** (`modules/MacroPerPress.lua`, `/wise perpress off|auto|mod|line`, off by default). It picks each press's text inside RESOLVE_BLOCK from a source over 255 characters. Native modifier attributes (`shift-macrotext`) were rejected: the client prefers them over the plain `macrotext` the PreClick writes, so the two would fight, and whether each gets its own 255 is undocumented. Line mode reads every gate before any line runs, so lines after a target, focus or form change are kept ungated. Offline simulation matched the uncapped macro in all 24 test cases. Not yet verified in game, including the in-combat rewrite (tests.xml `WiseDebugTest_PerPressMacros`, and `/wise perpress test`, which builds a "test" interface on F5).
+  - **Auto mode is mod where it fits and line where it does not, per modifier combination** (added 2026-11-30). A combination whose usable lines fit in 255 gets an `isa_pp_mv_` text; one over 255 gets none, and BLOCK falls through to line mode when the attribute is nil. So a missing `isa_pp_mv_` attribute is meaningful in auto mode: never fill it with a fitted text. When every combination fits, the button gets plain mod attributes and no model. Mod is preferred because it is exact; line mode keeps every line after a target or form change. `PerPress.ComboPlan` also flags a combination as "neither" when the lines line mode keeps on EVERY such press (ungated, or a `[..]` group of only passing modifier tests and `@unit`) already pass 255. That is a static lower bound, so a combination it calls "line" can still lose something at press time; the red X covers that case.
+  - **Line mode's selection exists twice and the copies must agree.** `PerPress.BLOCK` runs in the secure PreClick and cannot report what it left out. `PerPress.Evaluate` repeats the selection in normal Lua with the same `SecureCmdOptionParse`, and `PerPress.CheckPress` adds auto mode's "this combination went by modifier" step (both sides read the same `COMBO_PARSE` string). It drives the red X (`ppFailMark`) and its chat line. `tests/per_press_macros.lua` compares the two texts; change both or neither.
   - "Left out" means a line whose gate is true and cannot fit, or a line cut to fewer `;` options where the option matching now was cut. It does not know whether an earlier line would have cast first, so it can report a loss that changes nothing (Shift+Ctrl+Alt on the test interface still casts Rejuvenation). It errs toward showing the X.
-  - **The editor's length rule follows the mode** (`Wise:GetMacroSaveProblem(text, mode)`). Off: 255 in all. Line: no total limit, each line WoW runs (not `#` lines) 255 or fewer. Mod: each modifier combination's usable lines 255 or fewer. In line mode `FitMacroTextForButton` prints a "checked on every press" notice and records no `lastMacroTrim`, since the fitted text is never sent.
-  - The check is one gated driver (Rule 12 #4 exception: `[mod]`, mouseover and `[flying]` lack complete events). It runs only while some button has a line-mode model and the mode is "line", and `PerPress.Forget` drops a button on rebuild and on `DeleteGroup`.
+  - **The editor's length rule follows the mode** (`Wise:GetMacroSaveProblem(text, mode)`). Off: 255 in all. Line: no total limit, each line WoW runs (not `#` lines) 255 or fewer. Mod: each modifier combination's usable lines 255 or fewer. Auto: the line rule, plus an orange warning (not a refusal) naming any combination that fits neither way (`Wise:GetAutoModeSummary`). In line and auto modes `FitMacroTextForButton` prints a notice saying how the macro is sent and records no `lastMacroTrim`, since the fitted text is never sent.
+  - The check is one gated driver (Rule 12 #4 exception: `[mod]`, mouseover and `[flying]` lack complete events). It runs only while some button has a line-mode model and the mode is "line" or "auto", and `PerPress.Forget` drops a button on rebuild and on `DeleteGroup`.
 - **"Unknown macro option" is printed to chat by the client's parser; it is not raised.** No `pcall` can detect it, so bad options must be refused before saving (`Wise:GetMacroSaveProblem` in the macro editor, `IsSavableCondition` in `modules/Properties.lua` for Conditions fields). A macro BODY accepts native options only (`NATIVE_MACRO_OPTIONS` in `modules/Macro.lua`). Wise custom tokens work only in Conditions fields, which Wise evaluates itself, so `VALID_CONDITIONALS` (which mixes both) cannot validate a body.
+- **The per-character filter only re-runs on a rebuild, and a rebuild can't happen in combat.** `Wise:ForceRefreshAllDisplays` (`Wise.lua`) sets `_refreshDeferredInCombat` instead of rebuilding in combat. On `PLAYER_REGEN_ENABLED`, `FlushCombatDeferredRefresh` replays it only if `Wise:GetRefreshSignature()` (class, specID, role, talentConfigID) differs from the last rebuild that finished. A Druid's in-combat form shifts ask for a refresh every fight, so replaying unconditionally would add a full rebuild to every combat exit. **If `IsActionAllowed`/`MatchesRestrictionTag` starts reading a new character fact, add it to the signature**, or a change to it in combat stays stale until `/reload`. Before 2026-12-13 the request was dropped outright: swap Resto to Guardian, pull, shift to Bear, and the Thumb graph slots stayed filtered for Resto (role:HEALER branch) until a reload.
 - **GCD display coloring must never influence the secure sequencer.** Every configurator-compiled step is on-GCD by construction (one action per press); a shared helper that resolves "what does this macro actually cast" for GCD-color display purposes must not also feed the secure `isa_offgcd_*` attribute that drives multi-step stacking, or steps silently collapse/stop advancing.
 
 ### Combat Aura Secrecy (12.0.7) — measured, build 68887
@@ -1145,6 +1148,91 @@ not yet been seen live, so verify with a probe before building on them.**
   `ci.startTime` unread into `st.cdStart` and truth-test it outside any `pcall`.
   It now stores only cleaned numbers; a hidden start reads as 0, which means
   "no recast edge".
+- **`CleanSecretNumber` loses float precision** (it strips taint with a
+  `tonumber(tostring(v))` round trip). A test that compares a cleaned start time
+  with `==` fails at random; compare with a tolerance.
+
+### Vehicle and Override Bars (`core/SpecialBarButtons.lua`)
+
+Override and possess slots press through Wise's own hidden buttons:
+`WiseVehicleBtnN` fires vehicle page slot N and `WiseOverrideBtnN` fires
+override page slot N, with the page read live from `C_ActionBar`. **The page
+numbers change between patches:** 12.0.7 used vehicle 16 / temp shapeshift 17 /
+override 18 (slots 181+ / 193+ / 205+); live 12.1.7 returned 31 / 32 / 33 (slots
+361+ / 373+ / 385+) on 2026-12-13. Which patch moved them is not known. Never
+hard-code a page or a slot range. Every override, possess and
+`overridebar`/`possessbar` misc call site builds its macro through
+`Wise.SpecialBar.BuildOverrideClickLines` / `BuildPossessClickLines`. Facts that
+make this necessary, from 12.1.7 Blizzard source:
+
+- **Blizzard sends a vehicle to one of two frame families, and no macro
+  conditional tells you which.** A vehicle with its own bar art (a "skinned"
+  one) shows `OverrideActionBar`, whose `actionpage` is set only in
+  `OverrideActionBarMixin:Setup()`, which runs only for skinned bars. A plain
+  ("unskinned") vehicle repages `MainActionBar` instead, so `OverrideActionBarButtonN` fires a stale or
+  default page there. Both kinds keep their abilities on the vehicle page, so a
+  button with a fixed `action` slot works for both. Clicking either Blizzard frame
+  by name is wrong for one kind; the branch `fix/special-bar-exclusivity` (Aug
+  2026, never merged) tried name routing.
+- **Never gate a vehicle on `[canexitvehicle]`.** It is false on any vehicle you
+  can't leave, which covers most quest vehicles. Main used it from 8cefcd7 (Aug 27) until
+  Dec 2026. `[vehicleui]` is true for every vehicle UI. The legacy token is still parsed
+  (`buildNodeStates` and migration V9 rewrite it).
+- **"In a vehicle" does not mean "vehicle UI".** Open Sea Fishing's boat (the
+  report that started this, Dec 2026) has `UnitInVehicle` true but
+  `[vehicleui]` false: it shows a skinned override bar and you can leave it
+  (`[overridebar]=1 [canexitvehicle]=1`, `/wise ovrdbg` on 2026-12-13). It was
+  first blamed on `[canexitvehicle]`, wrongly, because the old gate matched it.
+  Why the old `OverrideActionBarButtonN` route failed there was never pinned
+  down; `WiseOverrideBtnN` works there. Check a vehicle with `/wise ovrdbg`
+  before reasoning about which route it takes.
+- **Vehicle first, as Blizzard does.** A skinned vehicle can raise
+  `[overridebar]` too (Xeronia, Archival Assault); its abilities are then on
+  the vehicle page. The override route carries `novehicleui` and so does the
+  possess route's `ActionButtonN` line, so one press fires exactly one route.
+- **`/click` sends a key-up press** (`SlashCommands.lua`: `down` defaults to
+  false). A plain `SecureActionButtonTemplate` acts on key-down while
+  `ActionButtonUseKeyDown` is on, so a /click target needs
+  `useOnKeyDown = false` or the click silently does nothing. Blizzard's action
+  buttons avoid this through `TriggerSecureClick`'s `isSecureAction = true`.
+  This is the one sanctioned exception to Rule 4: the route must be chosen by
+  macro conditionals at press time, and the targets are `action` buttons, not
+  macros.
+- **A slot's stored conditions build its visibility driver**, so they must
+  cover every route its macro clicks. The override state's canonical condition is
+  `Wise.SpecialBar.OVERRIDE_CONDITIONS` (`[vehicleui][overridebar]`). The possess
+  state stays `[possessbar][bonusbar:5]`: two exclusive states with the same
+  conditions can't be told apart.
+- **Incoming conditions are ANDed into each route by merging tokens into one
+  group**, one group per (incoming group × route). Adjacent bracket groups are
+  an OR, so a caller's group left standing alone matches with no bar up.
+
+Tests: `tests/vehicle_bar_macros.lua` ("Wise vehicle buttons" compiles
+Wisecraic's real slot and simulates a press for every bar state, including the
+boat's captured state on page 33). Three mutations were checked on 2026-12-06: a
+`[canexitvehicle]` gate fails 8 tests, no `useOnKeyDown` fails 1, and no
+vehicle-first guard fails about 6. Verified in game on Open Sea Fishing's boat
+on 2026-12-13 (the override route only; tests.xml `WiseDebugTest_VehicleButtons`
+covers the rest).
+
+### Dynamic Interfaces Drop Slots on Cooldown (`Wise:HidesSlotsOnCooldown`)
+
+A dynamic interface drops a slot while it is on cooldown, unless the group sets
+`hideOnCooldown = false` (the "Hide slots on cooldown" option under Dynamic) or
+is a CooldownWiser. A dynamic ring also rebuilds in its `OnShow` out of combat
+(`core/GUI.lua`), so whatever a dynamic build drops is never seen when the ring
+opens. That is why quest items embedded in a dynamic ring "never showed a
+cooldown" (2026-12-05): they were not there.
+
+Four places in `UpdateGroupDisplay` must agree, and all of them go through
+`hideOnCooldown` / `Wise:HidesSlotsOnCooldown`: the main slot loop, the legacy
+`.buttons` loop, the embedded-interface expansion (either side may drop; a
+CooldownWiser on either side never does), and the `_dynamicCDSnapshot` that
+triggers rebuilds. With the option off the snapshot tracks availability only, so
+a cooldown starting or ending does not force a rebuild. Add any new
+cooldown-based filter through the same helper. Item cooldowns
+(`C_Item.GetItemCooldown`) are documented never-secret, so an item swipe also
+shows in combat. Test: `tests/dynamic_cooldown_slots.lua`.
 
 ### Effect Drivers: Suggestion Glow and Range Tint (`core/effects/`)
 
@@ -1188,6 +1276,48 @@ Added 2026-11-13. Both features are display-only, so they run in combat (Rule
   tri-state override as `showGlows`, deliberately NOT added to
   `GetGroupDisplaySettings`. That function returns ~20 values positionally,
   and every new one shifts its call sites.
+
+### Motion Themes (`core/effects/Motion*.lua`)
+
+Added 2026-12-17; in-game check pending (tests.xml "Motion Themes"). Replaced
+`PlaySlideAnimation`'s per-button Translation AnimationGroup.
+
+- **Buttons rest at their slots.** Ring OnShow places every shown button at
+  `targetX/Y` first; a run moves it away and back with SetPoint/SetScale each
+  frame, and `finishRun` always puts it back. The old slide parked buttons at
+  the centre after a close, so a ring first opened in combat (OnShow returns
+  before placement) showed every button stacked in the middle.
+- **Combat = alpha only.** SetPoint/SetScale on a secure button are blocked in
+  combat; SetAlpha is not (Wise already sets button alpha in combat for empty
+  slots, GUI.lua). A run that starts in combat only fades. No close animation
+  in combat, because it needs `Show()` on the secure ring. Not settled: whether
+  an AnimationGroup Translation/Scale may play on a protected frame in combat.
+  The wiki doesn't say (checked 2026-12-17), which is why this uses an OnUpdate
+  driver and not AnimationGroups.
+- **PLAYER_REGEN_DISABLED fires before lockdown.** `Motion:FinishAll` snaps
+  every running animation to its end there, the last moment a button may move.
+- **Base alpha is captured per run** (`btn._mBaseA`) and restored at the end:
+  empty slots sit at alpha 0 and edit mode uses 0.3, so a theme must multiply,
+  never set 1.
+- **Hover scale goes through `Motion:HoverScale`** (called from
+  `HoverIndication.ApplyHoverScale`). It scales the icon, hotkey and count
+  regions, never the button, so it works in combat. It also turns the ring's
+  pointer, wedge or beam.
+- **Decor frame is insecure, parented to UIParent and anchored to
+  `frame.Anchor`.** It is created out of combat only.
+- **Options window: open animation only.** Delaying its close means re-showing
+  it inside its own OnHide, which re-fires every OnShow/OnHide hook on it.
+  Rejected: overriding `f.Hide`, because `CloseSpecialWindows` (Escape) would
+  then run addon code in Blizzard's secure path.
+- **Settings:** `WiseDB.settings.motionTheme`, `WiseDB.settings.reduceMotion`,
+  `group.motion` (nil = global). The old `group.animation` flag is no longer
+  read. Nested instances without their own `motion` use their parent frame's
+  (`frame.parentInstanceId`). This is deliberately not a
+  `NESTING_INHERITANCE` rule, which would write the value into the child's
+  saved group.
+- **The design gallery is the reference:** `_dev_/design/wise-motion-themes.html`
+  has the same timings and curves as `MotionThemes.lua`. Change both together.
+  Textures come from `tools/gen_motion_media.py`.
 
 ### Gamepad / ConsolePort Support (`core/Bindings.lua`)
 

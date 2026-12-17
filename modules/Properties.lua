@@ -2735,6 +2735,49 @@ function Wise:RenderGroupProperties(panel, group, y)
 
 		y = y - 25
 
+		-- Dynamic sub-option: drop slots while they're on cooldown (the default) or
+		-- keep them and show the cooldown on the icon. A Cooldown interface always
+		-- keeps its slots, so it gets no choice (see Wise:HidesSlotsOnCooldown).
+		if group.dynamic and group.propertyType ~= "CooldownWiser" then
+			local hideCDCheck = CreateFrame("CheckButton", nil, panel, "UICheckButtonTemplate")
+			hideCDCheck:SetPoint("TOPLEFT", 30, y)
+			hideCDCheck:SetChecked(group.hideOnCooldown ~= false)
+			hideCDCheck:SetScript("OnClick", function(self)
+				-- Store only the opt-out; nil keeps the default (hide).
+				if self:GetChecked() then
+					group.hideOnCooldown = nil
+				else
+					group.hideOnCooldown = false
+				end
+				C_Timer.After(0, function()
+					if not InCombatLockdown() then
+						Wise:UpdateGroupDisplay(Wise.selectedGroup)
+					end
+				end)
+			end)
+			hideCDCheck:SetScript("OnEnter", function(self)
+				GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+				GameTooltip:SetText("Hide slots on cooldown", 1, 1, 1)
+				GameTooltip:AddLine(
+					"Removes a slot from this interface while it's on cooldown. Clear it to keep the slot and show its cooldown on the icon.",
+					nil,
+					nil,
+					nil,
+					true
+				)
+				GameTooltip:Show()
+			end)
+			hideCDCheck:SetScript("OnLeave", GameTooltip_Hide)
+			tinsert(panel.controls, hideCDCheck)
+
+			local hideCDLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+			hideCDLabel:SetPoint("LEFT", hideCDCheck, "RIGHT", 5, 0)
+			hideCDLabel:SetText("Hide slots on cooldown")
+			tinsert(panel.controls, hideCDLabel)
+
+			y = y - 25
+		end
+
 		-- Static Checkbox
 		local staticCheck = CreateFrame("CheckButton", nil, panel, "UICheckButtonTemplate")
 		staticCheck:SetPoint("TOPLEFT", 10, y)
@@ -2781,6 +2824,8 @@ function Wise:RenderGroupProperties(panel, group, y)
 			end
 
 			Wise:RefreshActionsView(Wise.OptionsFrame.Middle.Content)
+			-- Redraw so the dynamic-only "Hide slots on cooldown" option appears.
+			Wise:RefreshPropertiesPanel()
 			-- Defer secure frame update
 			C_Timer.After(0, function()
 				if not InCombatLockdown() then
@@ -2804,6 +2849,8 @@ function Wise:RenderGroupProperties(panel, group, y)
 			end
 
 			Wise:RefreshActionsView(Wise.OptionsFrame.Middle.Content)
+			-- Redraw so the dynamic-only "Hide slots on cooldown" option goes away.
+			Wise:RefreshPropertiesPanel()
 			-- Defer secure frame update
 			C_Timer.After(0, function()
 				if not InCombatLockdown() then
@@ -2814,21 +2861,14 @@ function Wise:RenderGroupProperties(panel, group, y)
 
 		y = y - 30
 
-		-- Animation checkbox
-		local animCheck = CreateFrame("CheckButton", nil, panel, "UICheckButtonTemplate")
-		animCheck:SetPoint("TOPLEFT", 10, y)
-		animCheck:SetChecked(group.animation or false)
-		animCheck:SetScript("OnClick", function(self)
-			group.animation = self:GetChecked()
-		end)
-		tinsert(panel.controls, animCheck)
+		-- Animation: per-interface motion theme (modules/MotionPicker.lua).
+		-- Replaced the old "Animate" checkbox (group.animation), which is no
+		-- longer read.
+		local animBtn = Wise:CreateGroupMotionButton(panel, group)
+		animBtn:SetPoint("TOPLEFT", 14, y - 2)
+		tinsert(panel.controls, animBtn)
 
-		local animLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-		animLabel:SetPoint("LEFT", animCheck, "RIGHT", 5, 0)
-		animLabel:SetText("Animate")
-		tinsert(panel.controls, animLabel)
-
-		y = y - 25
+		y = y - 28
 
 		-- Invert Order checkbox
 		local invertCheck = CreateFrame("CheckButton", nil, panel, "UICheckButtonTemplate")

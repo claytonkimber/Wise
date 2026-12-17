@@ -1471,6 +1471,32 @@ local function ResolveMacroTarget(result)
 	-- the FORM bars occupy those slots (e.g. slot 134 = Moonfire on the bear page),
 	-- which put a Moonfire tooltip/cooldown on the Skull Bash interrupt slot. With
 	-- no special bar up, fall through to the macro's next line instead.
+	-- /click of Wise's own vehicle or override button (core/SpecialBarButtons.lua):
+	-- show the exact slot that button fires. Same gate as below, per bar kind. A
+	-- vehicle counts by its vehicle UI, NOT CanExitVehicle(), which is false on
+	-- quest vehicles that lock you in. The raw page slot (361+ / 385+ on 12.1.7) is
+	-- returned, not 133+N: it is what the click fires, and ResolveBarActionID
+	-- passes it through.
+	local proxyKind, _, proxySlot = Wise.SpecialBar.ParseButtonName(result)
+	if proxyKind then
+		local barUp
+		if proxyKind == "vehicle" then
+			barUp = (HasVehicleActionBar and HasVehicleActionBar()) or (UnitHasVehicleUI and UnitHasVehicleUI("player"))
+		else
+			barUp = HasOverrideActionBar and HasOverrideActionBar()
+		end
+		if not barUp then
+			return nil
+		end
+		local icon = GetActionTexture(proxySlot)
+		if icon then
+			return "action", proxySlot, icon
+		end
+		-- The bar is up but this button is empty: stop here, as below, so the slot
+		-- doesn't fall through to the character's own spell.
+		return "empty_override", proxySlot, nil
+	end
+
 	local overrideIdx = result:match("OverrideActionBarButton(%d+)")
 	if overrideIdx then
 		local barUp = (HasOverrideActionBar and HasOverrideActionBar())
@@ -5002,7 +5028,7 @@ function Wise:GetSpecialActionbars(filter)
 				name = name,
 				icon = "Interface\\Icons\\INV_Misc_QuestionMark",
 				category = "Special Action bars",
-				conditions = "[overridebar][canexitvehicle]",
+				conditions = Wise.SpecialBar.OVERRIDE_CONDITIONS,
 				exclusive = true,
 			})
 		end

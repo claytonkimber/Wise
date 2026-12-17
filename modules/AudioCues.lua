@@ -9,8 +9,8 @@ local addonName, Wise = ...
 -- Pure insecure code (sound + aura/cooldown reads) so it is combat-safe — audio
 -- is not a protected action in WoW (OxedHub plays via PlaySoundFile/"Master").
 --
--- Patterns mirror the Abundance indicator (modules/AbundanceTest.lua): a dirty
--- flag + C_Timer.After(0) coalescer (AGENTS.md Rule 12 #2) and a transition gate
+-- Patterns mirror the Abundance indicator (modules/AbundanceTest.lua): a
+-- one-frame coalescer (AGENTS.md Rule 12 #2) and a transition gate
 -- so a held condition doesn't re-trigger. Shared sound + dropdown helpers come
 -- from modules/Audio.lua.
 
@@ -350,16 +350,12 @@ function Wise:RefreshAudioCues()
 end
 
 -- Coalesce event bursts: one scan on the next frame instead of one per event.
-local audioCuesDirty = false
+-- Wise.CreateCoalescer allocates nothing per schedule (see Wise.lua).
+local scheduleAudioCuePass = Wise.CreateCoalescer(function()
+	Wise:RefreshAudioCues()
+end, "CoalesceAudioCues")
 function Wise:ScheduleAudioCueUpdate()
-	if audioCuesDirty then
-		return
-	end
-	audioCuesDirty = true
-	C_Timer.After(0, function()
-		audioCuesDirty = false
-		Wise:RefreshAudioCues()
-	end)
+	scheduleAudioCuePass()
 end
 
 local audioCueFrame = CreateFrame("Frame")
