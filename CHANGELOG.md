@@ -27,6 +27,7 @@ Sorry for the long gap between updates — real life, work, and holidays kept me
 - **WoW Forever: the Legacy panel.** It can be put on a slot from the UI-panel list, and the Menu Bar gains Spellbook and Legacy buttons, matching Forever's own micro menu.
 
 ### Fixed
+- **Wise lists patch 12.1.7.** It no longer shows as out of date.
 - **The Specs interface shows which spec you are in.** It used to leave your active spec out, so you had to work it out from the one that was missing. Every spec is now listed and the active one is highlighted, with a green tick in the icon's corner. Clicking the highlighted spec says it is already active instead of trying to switch to it. An "Activate" spec slot (such as "Activate Guardian") on any bar also lights up while that spec is active.
 - **The Spec and Equipment Changer marks the slot you are using.** The slot whose spec, talent loadout and equipment set are all in effect gets a green tick in its icon's corner; parts a slot leaves unset are ignored. A gear set counts as on when everything from it you still have is worn, so one sold or replaced item no longer stops it. Two slots for the same spec no longer look alike: only the one whose loadout and gear match is marked. The tick moves as soon as a switch finishes, even while the list is open.
 - **Blizzard's talent window names the loadout the Spec and Equipment Changer applied.** Wise loaded the loadout but never told the game it was selected, so the talent window's loadout list kept showing the one you last picked there.

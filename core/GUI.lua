@@ -41,6 +41,8 @@ local FormatWiseCountdownText = CooldownUtil.FormatWiseCountdownText
 local GetWiseCountdownFormatter = CooldownUtil.GetWiseCountdownFormatter
 local SafeReadField = CooldownUtil.SafeReadField
 local CleanSecretNumber = CooldownUtil.CleanSecretNumber
+local SafeReadFlag = CooldownUtil.SafeReadFlag
+local ReadShownFlag = CooldownUtil.ReadShownFlag
 local COUNTDOWN_FORMAT_DEFAULT = CooldownUtil.COUNTDOWN_FORMAT_DEFAULT
 local COUNTDOWN_DECIMAL_THRESHOLD = CooldownUtil.COUNTDOWN_DECIMAL_THRESHOLD
 local storeCDCache = CooldownUtil.storeCDCache
@@ -631,7 +633,10 @@ Wise.CooldownUpdateFrame:SetScript("OnUpdate", function(self, elapsed)
 		-- Check if cooldown is finished
 		local finished = false
 		if secretMode then
-			finished = not (btn.cooldown and btn.cooldown:IsShown())
+			-- 12.1.7: IsShown() can itself be secret here. Unknown means keep
+			-- ticking: Blizzard's native text is drawing, and the next cooldown
+			-- event or combat end (numbers turn readable) settles it.
+			finished = ReadShownFlag(btn.cooldown) == false
 		else
 			finished = (rem <= 0)
 		end
@@ -7205,12 +7210,22 @@ function Wise:UpdateButtonCooldown(btn)
 	local isOnGCD = false
 	-- start/duration captured for countdown text tracker (may be secret in combat)
 	local start, duration = 0, 0
+	-- NeverSecret "is it on cooldown?" answer, used when the widget's own
+	-- IsShown() comes back secret (12.1.7). nil = unknown.
+	local cdActiveFlag
 
 	if spellID and C_Spell.GetSpellCooldownDuration then
 		-- Detect GCD via isOnGCD field (secret-safe, no numeric comparison)
 		local cdInfo = C_Spell.GetSpellCooldown(spellID)
 		if cdInfo and cdInfo.isOnGCD == true then
 			isOnGCD = true
+		end
+		if cdInfo then
+			cdActiveFlag = SafeReadFlag(cdInfo, "isActive")
+			-- With the GCD hidden, a GCD-only cooldown renders nothing.
+			if cdActiveFlag and isOnGCD and not showGCD then
+				cdActiveFlag = false
+			end
 		end
 		-- Capture start/duration for countdown text (secret-safe: pcall in ticker)
 		if cdInfo then
@@ -7230,6 +7245,10 @@ function Wise:UpdateButtonCooldown(btn)
 		-- Charge spells use charge duration (tracks recharge, ignores GCD)
 		local chargeInfo = C_Spell.GetSpellCharges(spellID)
 		local isChargeSpell = chargeInfo ~= nil
+		if isChargeSpell then
+			-- The swipe tracks the recharge, so its flag is the one that counts.
+			cdActiveFlag = SafeReadFlag(chargeInfo, "isActive")
+		end
 
 		if isChargeSpell and C_Spell.GetSpellChargeDuration then
 			-- Override start/duration with the recharge timer. These numbers feed two
@@ -7549,7 +7568,12 @@ function Wise:UpdateButtonCooldown(btn)
 	-- SetCooldownFromDurationObject may not be visible yet (async rendering).
 	local isActive = false
 	if usedDurationObject and not isBuffActive and not isDebuffActive then
-		isActive = btn.cooldown:IsShown()
+		-- 12.1.7: IsShown() can be secret; a truth test on it would throw.
+		local shown = ReadShownFlag(btn.cooldown)
+		if shown == nil then
+			shown = cdActiveFlag
+		end
+		isActive = shown == true
 		if not isActive then
 			local s, r = pcall(cooldownRunning, start, duration, GetTime())
 			if s and r then

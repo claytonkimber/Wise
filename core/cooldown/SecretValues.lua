@@ -244,6 +244,27 @@ local function SafeReadFlag(tbl, key)
 	return val
 end
 
+-- Helper: is a widget shown? true/false, or nil when the client won't say.
+--
+-- Since 12.1.7 a Cooldown widget fed a DurationObject can answer IsShown()
+-- with a SECRET boolean in restricted content. Any truth test on it (`not x`,
+-- `if x`) then throws, and the countdown ticker runs every frame, so one bad
+-- read becomes an error per frame for the whole fight. Callers must treat nil
+-- as "unknown" and fall back to a NeverSecret cooldown flag
+-- (SpellCooldownInfo.isActive, SpellChargeInfo.isActive), never coerce it.
+-- No pcall needed: IsShown() itself never throws, only the truth test does,
+-- and issecretvalue() is safe to call on anything.
+local function ReadShownFlag(frame)
+	if not frame then
+		return false
+	end
+	local shown = frame:IsShown()
+	if issecretvalue and issecretvalue(shown) then
+		return nil
+	end
+	return shown == true
+end
+
 -- Published for core/GUI.lua, which binds all of these as upvalues.
 local CD = Wise.CooldownUtil or {}
 Wise.CooldownUtil = CD
@@ -251,6 +272,7 @@ CD.FormatWiseCountdownText = FormatWiseCountdownText
 CD.GetWiseCountdownFormatter = GetWiseCountdownFormatter
 CD.SafeReadField = SafeReadField
 CD.SafeReadFlag = SafeReadFlag
+CD.ReadShownFlag = ReadShownFlag
 CD.CleanSecretNumber = CleanSecretNumber
 CD.COUNTDOWN_FORMAT_DEFAULT = COUNTDOWN_FORMAT_DEFAULT
 CD.COUNTDOWN_DECIMAL_THRESHOLD = COUNTDOWN_DECIMAL_THRESHOLD
