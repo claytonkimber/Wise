@@ -497,6 +497,8 @@ Insecure UI updates are safe (Rule 10), but a `C_Timer.NewTicker` that re-runs a
 
 6. **Zero-allocation hot loops.** In any per-frame or high-frequency loop, hoist closures out of the loop (reuse one closure with scratch upvalues rather than allocating per iteration); only call `SetTexture`/`SetAttribute`/etc. when the value actually changed (cache the last value and compare). The taint-safe `pcall(closure)` pattern for secret-number arithmetic must reuse a single hoisted closure, never `pcall(function() ... end)` inside a loop.
 
+7. **API calls that return tables or objects are allocations too** (measured 2026-12-19: the cooldown pass was ~129 KB and the dynamic refresh ~160 KB per run, from these, not from closures). In the cooldown pass: read a spell's cooldown and charges through `ReadSpellCooldown` / `ReadSpellCharges` (`core/GUI.lua`). They reuse one read per spell per frame, and their `cdReadGen` counter is bumped by every cooldown-changing event, so add any new event of that kind to its frame. Paint spell swipes with `CooldownUtil.applySpellDuration`, which fetches the DurationObject only when the cached swipe tuple changed: fetching it first and then discarding it on a cache hit was the old cost. Parses of config text (condition strings, macro text) are cached per string in `ConditionString.lua` and `Actions.lua`; cache the PARSE, never the evaluated result, which must follow live state.
+
 **Diagnostics:** `/wise cpu start` → wait → `/wise cpu` measures a time-boxed delta of Wise-owned frames (tagged via `_wiseProfileName`), splitting cost into "in frames" vs "elsewhere (tickers/handlers)". Use it before/after any perf change. For a one-time hitch the instant combat starts (which a sustained window averages away), `/wise cpu enter` arms a `PLAYER_REGEN_DISABLED` probe that times the combat-enter frame (`debugprofilestop` delta) and ranks per-addon CPU across it, separating Wise's share from Blizzard's unavoidable secure-frame re-eval; re-run it to print the breakdown, `/wise cpu enter clear` to reset. Similarly, `/wise cpu leave` (or `/wise cpu exit`) arms a `PLAYER_REGEN_ENABLED` probe that measures the combat-exit frame and subsequent deferred frame (dynamic refresh pass, indicators), ranking per-addon CPU and isolating Wise's internal routines (`UpdateAllCooldowns`, `RefreshAllDynamicGroups`, `UpdateGroupDisplay`, `ResetSequences`). All of this requires `scriptProfile=1` (the command enables it; needs one `/reload` to take effect) and is session-only (no SavedVariables writes).
 
 ### Rule 11: Bindings Must Use Secure Channels
@@ -654,6 +656,7 @@ shipped `.zip`.
 - **Secure Custom Actions:** To execute arbitrary Lua code securely for custom actions in `core/GUI.lua`, they are implemented as macros by setting `secureType = "macro"`, `secureAttr = "macrotext"`, and using a `/run` command in `secureValue`.
 - **Edit Mode Positioning:** When dynamically changing a frame's anchor point during edit mode in `modules/editmode.lua`, the x/y offsets must be recalculated using `GetEffectiveScale()` relative to `UIParent`. Position calculations must use the proxy anchor's center (`f.Anchor:GetCenter()`) rather than the frame's geometric center.
 - **Edit Mode exit is not guaranteed to fire `EditMode.Exit`:** Blizzard's `EditModeManagerFrameMixin:ExitEditMode` sets `editModeActive = false` first and calls `EventRegistry:TriggerEvent("EditMode.Exit")` last, so any error in between (taint / secret values, likeliest when addon code started the close) hides the panel without the callback. `modules/editmode.lua` backs this up with `gameEditModeWatcher`, an OnUpdate frame shown only while the game's Edit Mode is on, that exits Wise once `IsEditModeActive()` goes false. Rejected: an `OnHide` HookScript. In wow-ui-sim, an error in the original handler stops the hooks after it (untested live, so don't rely on it). A lock-hide (`CheckHideAndLockEditMode`, e.g. Settings opened from Edit Mode) keeps `editModeActive` true and must not exit Wise. Close the panel with `EditModeManagerFrame.onCloseCallback()`, never a bare `HideUIPanel`: that runs `RevertAllChanges` and silently drops unsaved layout changes. In wow-ui-sim, `ShowUIPanel(EditModeManagerFrame)` fails; use `:Show()`/`:Hide()`.
+- **Circle radius always goes through `Wise.Layout.CircleRadius`** (`core/layout/CircleRadius.lua`). It raises the configured radius (or `CircleDefaultRadius`, three icons) until neighbouring icons keep `CircleMinGap(iconSize)` px of empty space (7/8 of an icon, at least 9 px, so centres sit 1.875 icons apart). The user tuned these by eye: a quarter-icon gap with a two-icon default read as cramped in game, and 2026-12-20 they asked for 50% more spacing. Don't shrink them back to "just not overlapping". The layout (`core/GUI.lua`, which stores the result on `frame._wiseCircleRadius`), nested-child positioning (`modules/nesting/Position.lua`, which reads that stored value) and the Properties radius slider's minimum must all use it. Before 2026-12-17 each read `circleRadius` raw: at 13 slots the default radius overlapped icons, and the slider's minimum only made icons touch. A new place that reads `group.circleRadius` directly reintroduces both bugs. Covered by `tests/circle_radius.lua`.
 - **Main Options Frame:** `WiseOptionsFrame` is explicitly excluded from `UISpecialFrames` to ensure it remains open when other standard WoW panels are opened. Elements reacting to its visibility should utilize `HookScript("OnShow")` and `HookScript("OnHide")` on the frame directly.
 - **Slot Configurator overlay invariant:** the embedded slot configurator (`modules/Properties.lua`/`modules/SlotConfigurator.lua`) renders popups (condition picker, node properties, availability filter, icon picker) as separate right-half overlay hosts. **Exactly one overlay host may be visible at a time**, enforced by (1) a `HideAllConfiguratorOverlays()` helper called before any overlay shows itself, and (2) each popup opener clearing the *other* overlays' flags. The configurator's own chrome (header divider, toolbar) must also hide whenever any overlay flag is set, or it visually bleeds around the popup. When adding a new overlay, wire it into both mechanisms.
 
@@ -783,6 +786,17 @@ They do not.
   stops new damage. Any character that got silently flipped on needs its
   addon unchecked by hand once (via the Blizzard AddOns list, picking "this
   character" rather than "all characters") to actually come back off.
+- **Enable/Disable only change IN-MEMORY state; quitting does not save it.**
+  `ReloadUI` writes `AddOns.txt`, but logout/quit does not, so a
+  `DisableAddOn` made after the last reload is silently lost. The un-check
+  relied on that and broke (2026-12-19: `AddOns.txt` untouched since the press
+  reload, `WiseDB` saved 47 min later, excursion addons loaded at next login).
+  Call `C_AddOns.SaveAddOns()` after any enable-list change meant to outlive
+  the session, as Blizzard's AddonList "Okay" does. It also protects against a
+  later `ResetAddOns` (AddonList "Cancel") reverting to the last saved state.
+  Same caveat as above: addons left enabled on disk by the old bug read as
+  "user baseline" to the next press and are never un-checked, so they must be
+  unticked by hand once.
 
 ### Wiser Interfaces: Rebuilt vs Seeded (`Wise:UpdateWiserInterfaces`)
 
@@ -1305,6 +1319,15 @@ Added 2026-12-17; in-game check pending (tests.xml "Motion Themes"). Replaced
   pointer, wedge or beam.
 - **Decor frame is insecure, parented to UIParent and anchored to
   `frame.Anchor`.** It is created out of combat only.
+- **Ring graphics only on interfaces whose own type is circle** (`group.type`,
+  not `effectiveDisplayType`). One Button nests Specs, Professions and Menu Bar
+  as circles, and the user saw ring graphics on those lists (2026-12-17). A
+  list, line or box never gets one, however it is displayed.
+- **Non-circle layouts animate in place.** A frame's centre is its anchor, so
+  radial travel made a bottom-anchored list's round icons fly out of the anchor
+  ("rings coming out of the anchor point", user, 2026-12-18). For any
+  `effectiveDisplayType` other than circle, `stepRun` keeps each button at its
+  slot at scale 1 and only fades it on the theme's cascade timing.
 - **Options window: open animation only.** Delaying its close means re-showing
   it inside its own OnHide, which re-fires every OnShow/OnHide hook on it.
   Rejected: overriding `f.Hide`, because `CloseSpecialWindows` (Escape) would
@@ -1364,6 +1387,19 @@ auction-house data addon is present.
   never propose destroying gear the player has assigned to an equipment set.
 - Each slot is a secure button written **out of combat only**, and the queue
   refreshes on coalesced events rather than a ticker (Rule 12).
+- **Baganator `de-worthy` search word (`wiser/vdc/Baganator.lua`, 2026-12-19,
+  stub-tested only).** Syndicator's `#keyword` table is a file-local, so no
+  outside addon can add a `#disenchant` keyword; patching Syndicator was
+  rejected because CurseForge updates erase it. The route that works is
+  `Baganator.API.RegisterItemSetSource`: Syndicator appends each set NAME to the
+  item's plain-text search words, so tagged items match `de-worthy`. Side
+  effects are minimised on purpose: no `iconTexture` (no set corner icon) and no
+  `getAllSetNames` (no section inside the Equipment Sets category). Unavoidable:
+  tagged items match `#set`/`#equipment set`. Publish happens inside `ScanBags`
+  BEFORE `Truncate`, otherwise the bag category is capped at the slot's
+  `maxItems`. After a change, `RequestItemButtonsRefresh()` with its DEFAULT
+  reasons is required: the `Searches` reason is what clears Baganator's
+  per-item cache holding Syndicator's computed search words.
 
 ## Performance
 - **In-game profiler:** `/wise cpu start`, play/idle ~30s, then `/wise cpu` reports a time-boxed CPU delta for Wise-owned frames (split into "in frames" vs "elsewhere"). Requires the `scriptProfile` CVar (the command enables it + prompts a reload on first use). This is the source of truth for idle cost — addon-CPU displays misattribute `UIParent`/child time to whichever addon parents those frames.

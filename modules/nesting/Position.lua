@@ -213,7 +213,14 @@ function Wise:PositionNestedChild(childFrame, childName, parentName)
 				local nx = dx / dist
 				local ny = dy / dist
 
-				local childCircleRadius = (childGroup and childGroup.circleRadius) or (childIconSize * 2)
+				-- The radius the child's last layout actually used (it may have grown
+				-- to keep a gap between icons); computed the same way if not laid out yet.
+				local childCircleRadius = childFrame._wiseCircleRadius
+					or Wise.Layout.CircleRadius(
+						childGroup and childGroup.circleRadius,
+						childIconSize,
+						childFrame.buttons and #childFrame.buttons or 0
+					)
 
 				offsetX = dx + nx * childCircleRadius
 				offsetY = dy + ny * childCircleRadius

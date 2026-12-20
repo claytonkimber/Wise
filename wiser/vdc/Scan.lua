@@ -213,6 +213,12 @@ function VDC:ScanBags()
 	table.sort(disenchant, byGain)
 	table.sort(convert, byGain)
 
+	-- Publish the full verdict to Baganator BEFORE truncating: the bag category
+	-- should hold every DE-worthy item, not just the slot's queue (Baganator.lua).
+	if self.PublishBaganatorTags then
+		self:PublishBaganatorTags(disenchant)
+	end
+
 	self:Truncate(disenchant, deFilters.maxItems)
 	self:Truncate(convert, convertFilters.maxItems)
 

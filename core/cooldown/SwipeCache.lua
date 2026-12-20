@@ -113,6 +113,46 @@ local function clearCD(cdFrame)
 	storeCDCache(cdFrame, 0, 0, false, "clear")
 end
 
+-- Which DurationObject applySpellDuration asks Blizzard for.
+local DUR_COOLDOWN = 1 -- C_Spell.GetSpellCooldownDuration(spellID)
+local DUR_COOLDOWN_NO_GCD = 2 -- C_Spell.GetSpellCooldownDuration(spellID, true) (12.0.5+)
+local DUR_CHARGE = 3 -- C_Spell.GetSpellChargeDuration(spellID)
+
+local function fetchDurationObject(kind, spellID)
+	if kind == DUR_CHARGE then
+		return C_Spell.GetSpellChargeDuration(spellID)
+	elseif kind == DUR_COOLDOWN_NO_GCD then
+		return C_Spell.GetSpellCooldownDuration(spellID, true)
+	end
+	return C_Spell.GetSpellCooldownDuration(spellID)
+end
+
+-- applyCDFromDuration for a spell, fetching the DurationObject only when the
+-- swipe actually needs repainting. Each fetch makes a new object, and the old
+-- call sites fetched one per button (and again per visual clone) on every
+-- sweep, then threw it away whenever the cached tuple matched, which out of
+-- combat is nearly always. In combat the tuple is secret, the comparison
+-- throws, and this fetches and paints every time, exactly as before.
+-- No DurationObject means no cooldown: the swipe is cleared.
+local function applySpellDuration(cdFrame, kind, spellID, numStart, numDur, reverse)
+	if not cdFrame then
+		return
+	end
+	if cdTupleMatches(cdFrame._wiseLastCD, numStart, numDur, reverse) then
+		return
+	end
+	local durObj = fetchDurationObject(kind, spellID)
+	if not durObj then
+		clearCD(cdFrame)
+		return
+	end
+	if cdFrame.SetReverse then
+		cdFrame:SetReverse(reverse == true)
+	end
+	cdFrame:SetCooldownFromDurationObject(durObj, true)
+	storeCDCache(cdFrame, numStart, numDur, reverse, "durObj")
+end
+
 -- Published for core/GUI.lua, which binds these as upvalues.
 local CD = Wise.CooldownUtil or {}
 Wise.CooldownUtil = CD
@@ -120,3 +160,7 @@ CD.storeCDCache = storeCDCache
 CD.applyCD = applyCD
 CD.applyCDFromDuration = applyCDFromDuration
 CD.clearCD = clearCD
+CD.applySpellDuration = applySpellDuration
+CD.DUR_COOLDOWN = DUR_COOLDOWN
+CD.DUR_COOLDOWN_NO_GCD = DUR_COOLDOWN_NO_GCD
+CD.DUR_CHARGE = DUR_CHARGE

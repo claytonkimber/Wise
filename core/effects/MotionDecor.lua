@@ -170,7 +170,12 @@ function M._DecorStart(run)
 	local th, frame = run.theme, run.frame
 	local sel = th.sel and th.sel.t
 	local wants = th.hub or th.rune or th.draw or th.wave or sel == "pointer" or sel == "wedge" or sel == "beam"
-	if not wants or not run.circle then
+	-- Ring graphics only for an interface that IS a ring: its own type is
+	-- circle, not just shown as one. Lists such as Specs or Professions,
+	-- nested as circles in a ring, still animate but never get a ring drawn.
+	local g = frame.groupName and WiseDB and WiseDB.groups and WiseDB.groups[frame.groupName]
+	local ownCircle = frame.isMotionPreview or ((g and g.type or "circle") == "circle")
+	if not wants or not run.circle or not ownCircle then
 		M._DecorHide(frame)
 		return nil
 	end
