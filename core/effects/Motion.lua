@@ -128,8 +128,17 @@ local function stepRun(run, now)
 	local n, list, item, circle = run.n, run.list, th.item, run.circle
 	for i = 1, n do
 		local btn = list[i]
-		local r, a, s, o = item(itemP(ph, i, n, tm), i, closing, n)
-		o = o * ro
+		local ip = itemP(ph, i, n, tm)
+		local r, a, s, o = item(ip, i, closing, n)
+		if circle then
+			o = o * ro
+		else
+			-- Lists, lines and boxes animate in place: nothing travels out of
+			-- the anchor (a bottom-anchored list's centre is its anchor), and
+			-- each button fades at its own slot in the theme's cascade.
+			r, s = 1, 1
+			o = o * (closing and (1 - ip) or ip)
+		end
 		o = o < 0 and 0 or o > 1 and 1 or o
 		btn:SetAlpha((btn._mBaseA or 1) * o)
 		if not alphaOnly then
@@ -144,6 +153,9 @@ local function stepRun(run, now)
 				x, y = tx * r * rs, ty * r * rs
 			end
 			local sc = s * rs
+			if not circle then
+				x, y, sc = tx, ty, 1
+			end
 			if sc < 0.01 then
 				sc = 0.01
 			end

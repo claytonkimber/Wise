@@ -1319,6 +1319,15 @@ Added 2026-12-17; in-game check pending (tests.xml "Motion Themes"). Replaced
   pointer, wedge or beam.
 - **Decor frame is insecure, parented to UIParent and anchored to
   `frame.Anchor`.** It is created out of combat only.
+- **Ring graphics only on interfaces whose own type is circle** (`group.type`,
+  not `effectiveDisplayType`). One Button nests Specs, Professions and Menu Bar
+  as circles, and the user saw ring graphics on those lists (2026-12-17). A
+  list, line or box never gets one, however it is displayed.
+- **Non-circle layouts animate in place.** A frame's centre is its anchor, so
+  radial travel made a bottom-anchored list's round icons fly out of the anchor
+  ("rings coming out of the anchor point", user, 2026-12-18). For any
+  `effectiveDisplayType` other than circle, `stepRun` keeps each button at its
+  slot at scale 1 and only fades it on the theme's cascade timing.
 - **Options window: open animation only.** Delaying its close means re-showing
   it inside its own OnHide, which re-fires every OnShow/OnHide hook on it.
   Rejected: overriding `f.Hide`, because `CloseSpecialWindows` (Escape) would
