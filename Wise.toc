@@ -91,6 +91,7 @@ core\effects\MotionDecor.lua
 # Layout helpers (extracted from GUI.lua). Must load before GUI.lua, which
 # binds them as upvalues off Wise.Layout.
 core\layout\ListLayout.lua
+core\layout\CircleRadius.lua
 
 core\GUI.lua
 core\Conditionals.lua

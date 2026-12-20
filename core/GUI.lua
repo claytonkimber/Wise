@@ -6709,10 +6709,10 @@ function Wise:ApplyLayout(frame, type, count, groupName)
 			circleRotation = WiseDB.groups[groupName].circleRotation or 0
 		end
 
-		-- Default radius if not set (uses inherited iconSize for nested children)
-		if not circleRadius then
-			circleRadius = iconSize * 2
-		end
+		-- Default radius if not set (uses inherited iconSize for nested children),
+		-- grown when needed so neighbouring icons keep a gap (core/layout/CircleRadius.lua)
+		circleRadius = Wise.Layout.CircleRadius(circleRadius, iconSize, count)
+		frame._wiseCircleRadius = circleRadius
 		if not circleRotation then
 			circleRotation = 0
 		end

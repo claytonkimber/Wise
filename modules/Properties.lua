@@ -3370,12 +3370,13 @@ function Wise:RenderGroupProperties(panel, group, y)
 			if actionCount < 2 then
 				actionCount = 2
 			end -- Prevent division by zero
-			local minRadius = math.ceil(effectiveIconSize / (2 * math.sin(math.pi / actionCount)))
+			-- Same minimum the layout enforces: icons keep a gap, not just touch.
+			local minRadius = Wise.Layout.CircleMinRadius(effectiveIconSize, actionCount)
 			if minRadius < effectiveIconSize then
 				minRadius = effectiveIconSize
 			end -- Absolute floor
 
-			local currentRadius = group.circleRadius or (effectiveIconSize * 2)
+			local currentRadius = group.circleRadius or Wise.Layout.CircleDefaultRadius(effectiveIconSize)
 			if currentRadius < minRadius then
 				currentRadius = minRadius
 			end
