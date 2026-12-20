@@ -783,6 +783,17 @@ They do not.
   stops new damage. Any character that got silently flipped on needs its
   addon unchecked by hand once (via the Blizzard AddOns list, picking "this
   character" rather than "all characters") to actually come back off.
+- **Enable/Disable only change IN-MEMORY state; quitting does not save it.**
+  `ReloadUI` writes `AddOns.txt`, but logout/quit does not, so a
+  `DisableAddOn` made after the last reload is silently lost. The un-check
+  relied on that and broke (2026-12-19: `AddOns.txt` untouched since the press
+  reload, `WiseDB` saved 47 min later, excursion addons loaded at next login).
+  Call `C_AddOns.SaveAddOns()` after any enable-list change meant to outlive
+  the session, as Blizzard's AddonList "Okay" does. It also protects against a
+  later `ResetAddOns` (AddonList "Cancel") reverting to the last saved state.
+  Same caveat as above: addons left enabled on disk by the old bug read as
+  "user baseline" to the next press and are never un-checked, so they must be
+  unticked by hand once.
 
 ### Wiser Interfaces: Rebuilt vs Seeded (`Wise:UpdateWiserInterfaces`)
 

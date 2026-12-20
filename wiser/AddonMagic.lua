@@ -207,6 +207,11 @@ local function ApplyActiveSetAndReload()
 	end
 	WiseDB.addonMagicPending = pending
 
+	-- Persist the enables explicitly rather than relying on ReloadUI to do it
+	-- (see ApplyPendingUncheck for why in-memory enable state is not enough).
+	if C_AddOns.SaveAddOns then
+		C_AddOns.SaveAddOns()
+	end
 	ReloadUI()
 end
 
@@ -306,6 +311,16 @@ local function ApplyPendingUncheck()
 	local playerChar = UnitName("player")
 	for _, addon in ipairs(WiseDB.addonMagicUncheck) do
 		C_AddOns.DisableAddOn(addon, playerChar)
+	end
+	-- DisableAddOn only changes the client's IN-MEMORY enable state. A ReloadUI
+	-- happens to write it to AddOns.txt, but quitting/logging out does NOT, so
+	-- without this the un-check was lost on exit and the next login loaded the
+	-- whole excursion (observed 2026-12-19: AddOns.txt untouched since the last
+	-- press reload while WiseDB was saved 47 min later). SaveAddOns is what
+	-- Blizzard's own AddonList "Okay" does; it also stops a later ResetAddOns
+	-- (AddonList "Cancel") from reverting to the press's enabled state.
+	if C_AddOns.SaveAddOns then
+		C_AddOns.SaveAddOns()
 	end
 	WiseDB.addonMagicUncheck = nil
 end

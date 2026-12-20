@@ -280,6 +280,26 @@ test("AddonMagic: the un-check runs and then clears", function()
     end)
 end)
 
+-- DisableAddOn only changes in-memory enable state; quitting the game does NOT
+-- write it to AddOns.txt (only ReloadUI or SaveAddOns does). Without an explicit
+-- SaveAddOns the un-check is lost on exit and the next login loads the whole
+-- excursion -- the exact failure seen 2026-12-19.
+test("AddonMagic: the un-check is persisted with SaveAddOns, after disabling", function()
+    withSlots({ { "Wise" } }, function()
+        WiseDB.addonMagicUncheck = { "Wise" }
+
+        local log = {}
+        local realDisable, realSave = C_AddOns.DisableAddOn, C_AddOns.SaveAddOns
+        C_AddOns.DisableAddOn = function(n) table.insert(log, "disable:" .. n) end
+        C_AddOns.SaveAddOns = function() table.insert(log, "save") end
+        Wise.ApplyPendingAddonMagicUncheck()
+        C_AddOns.DisableAddOn, C_AddOns.SaveAddOns = realDisable, realSave
+
+        assertEquals("disable:Wise", log[1])
+        assertEquals("save", log[2])
+    end)
+end)
+
 -- Since patch 10.2.0, EnableAddOn/DisableAddOn apply to EVERY character on the
 -- account when the character argument is omitted, not just the current one.
 -- A press enabling an addon with no character silently flips it on account-wide;
