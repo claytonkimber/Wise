@@ -1668,33 +1668,43 @@ local function ResolvePingTarget(kind, result)
 	return nil
 end
 
--- Returns type, value, icon, feedback. `feedback` is "ping" when the line that
--- resolved is a ping command (see MACRO_DISPLAY_KINDS), nil otherwise; callers
--- that only read the first three values are unaffected.
-function Wise:ResolveMacroData(macroText)
-	if not macroText or macroText == "" then
-		return nil, nil, nil
+-- Strip a resolved macro argument down to the spell/item name: drop a leading
+-- reset=..., keep the first comma item (castsequence), trim. nil for empty.
+local function CleanMacroTarget(result)
+	if not result or result == "" then
+		return nil
 	end
-
-	-- Expand durable tokens before parsing, or a tokenized macro resolves its icon
-	-- from the literal "{{spell:133}}" and shows the question mark.
-	if Wise.Retoken and Wise.Retoken:HasTokens(macroText) then
-		macroText = Wise.Retoken:Expand(macroText)
+	if result:match("^reset=") then
+		result = result:gsub("^reset=%S+%s*", "")
 	end
-
-	if not pingAliasesMerged then
-		MergePingAliases()
+	if result:match(",") then
+		result = result:match("^([^,]+)")
 	end
+	return strtrim(result)
+end
 
-	-- Collect candidate target lines in priority order: an explicit #show(tooltip)
-	-- argument first, otherwise every display line (/cast, /use, /click, the ping
-	-- commands, …). We try each in turn and return the FIRST that resolves to a
-	-- real spell/item/action — this matches how a real macro picks its
-	-- #showtooltip icon and is the behavior normal slots (e.g. [combat] Abundance)
-	-- and override /click lines both rely on. kinds[i] is candidates[i]'s
-	-- MACRO_DISPLAY_KINDS entry.
+-- Parse cache for ResolveMacroData. The dynamic refresh calls it for every
+-- custom-macro button on each mouseover, target and cooldown event, and the
+-- line splitting below allocated tables, closures and strings each time. All of
+-- it depends only on the (token-expanded) macro text, plus MACRO_DISPLAY_KINDS,
+-- which changes once: MergePingAliases runs before the first parse. Only
+-- SecureCmdOptionParse and the target lookups stay live.
+local macroParseCache = {}
+local macroParseCount = 0
+local MACRO_PARSE_CACHE_MAX = 500 -- macro texts come from config; this only guards editor churn
+
+-- Collect candidate target lines in priority order: an explicit #show(tooltip)
+-- argument first, otherwise every display line (/cast, /use, /click, the ping
+-- commands, …). ResolveMacroData tries each in turn and returns the FIRST that
+-- resolves to a real spell/item/action — this matches how a real macro picks its
+-- #showtooltip icon and is the behavior normal slots (e.g. [combat] Abundance)
+-- and override /click lines both rely on. kinds[i] is candidates[i]'s
+-- MACRO_DISPLAY_KINDS entry. fallbacks[i] is pass 2's target for that line: the
+-- first clause with its [conditions] stripped, then cleaned (false when none).
+local function ParseMacroDisplayLines(macroText)
 	local candidates = {}
 	local kinds = {}
+	local fallbacks = {}
 	local explicitTarget = nil
 
 	for line in string.gmatch(macroText, "[^\r\n]+") do
@@ -1731,18 +1741,53 @@ function Wise:ResolveMacroData(macroText)
 		end
 	end
 
-	local function cleanTarget(result)
-		if not result or result == "" then
-			return nil
+	for i = 1, #candidates do
+		local strippedTarget = nil
+		for clause in string.gmatch(candidates[i], "[^;]+") do
+			local stripped = strtrim((clause:gsub("%b[]", "")))
+			if stripped ~= "" then
+				strippedTarget = stripped
+				break
+			end
 		end
-		if result:match("^reset=") then
-			result = result:gsub("^reset=%S+%s*", "")
-		end
-		if result:match(",") then
-			result = result:match("^([^,]+)")
-		end
-		return strtrim(result)
+		fallbacks[i] = (strippedTarget and CleanMacroTarget(strippedTarget)) or false
 	end
+
+	return { candidates = candidates, kinds = kinds, fallbacks = fallbacks }
+end
+
+-- Returns type, value, icon, feedback. `feedback` is "ping" when the line that
+-- resolved is a ping command (see MACRO_DISPLAY_KINDS), nil otherwise; callers
+-- that only read the first three values are unaffected.
+function Wise:ResolveMacroData(macroText)
+	if not macroText or macroText == "" then
+		return nil, nil, nil
+	end
+
+	-- Expand durable tokens before parsing, or a tokenized macro resolves its icon
+	-- from the literal "{{spell:133}}" and shows the question mark.
+	if Wise.Retoken and Wise.Retoken:HasTokens(macroText) then
+		macroText = Wise.Retoken:Expand(macroText)
+	end
+
+	if not pingAliasesMerged then
+		MergePingAliases()
+	end
+
+	-- The text-only part of the work (candidate lines, kinds, pass-2 fallbacks)
+	-- is cached per macro text; see ParseMacroDisplayLines.
+	local parsed = macroParseCache[macroText]
+	if not parsed then
+		if macroParseCount >= MACRO_PARSE_CACHE_MAX then
+			wipe(macroParseCache)
+			macroParseCount = 0
+		end
+		parsed = ParseMacroDisplayLines(macroText)
+		macroParseCache[macroText] = parsed
+		macroParseCount = macroParseCount + 1
+	end
+	local candidates, kinds, fallbacks = parsed.candidates, parsed.kinds, parsed.fallbacks
+	local cleanTarget = CleanMacroTarget
 
 	-- PASS 1: Live conditional matching via SecureCmdOptionParse.
 	-- If any line's condition matches right now, that is the authoritative line.
@@ -1774,25 +1819,19 @@ function Wise:ResolveMacroData(macroText)
 
 	-- PASS 2: Fallback when NO live condition matched (e.g. out of combat with [combat] Spell).
 	-- Strip [conditions] from candidates and find the first valid target.
-	for i, targetLine in ipairs(candidates) do
+	for i = 1, #candidates do
 		local kind = kinds[i]
-		local strippedTarget = nil
-		for clause in string.gmatch(targetLine, "[^;]+") do
-			local stripped = strtrim((clause:gsub("%b[]", "")))
-			if stripped ~= "" then
-				strippedTarget = stripped
-				break
-			end
-		end
+		-- fallbacks[i]: the first condition-stripped clause, already cleaned, or
+		-- false when the line has none (precomputed in ParseMacroDisplayLines).
+		local cleanedTarget = fallbacks[i] or nil
 
 		if kind ~= "any" then
-			local rType, rVal, rIcon = ResolvePingTarget(kind, strippedTarget and cleanTarget(strippedTarget))
+			local rType, rVal, rIcon = ResolvePingTarget(kind, cleanedTarget)
 			if rType then
 				return rType, rVal, rIcon, "ping"
 			end
-		elseif strippedTarget and strippedTarget ~= "" then
-			strippedTarget = cleanTarget(strippedTarget)
-			local rType, rVal, rIcon = ResolveMacroTarget(strippedTarget)
+		elseif cleanedTarget then
+			local rType, rVal, rIcon = ResolveMacroTarget(cleanedTarget)
 			if rType and rType ~= "empty_override" then
 				return rType, rVal, rIcon
 			end
@@ -2422,6 +2461,54 @@ function Wise:GetActionIcon(actionType, value, extraData)
 	return texture
 end
 
+-- Flat list of (itemIndexOffset, numSpellBookItems) pairs for the spellbook
+-- lines IsActionKnown searches: lines with no spec, plus the current spec's.
+-- Rebuilt lazily after any event that can change the book or the spec; reading
+-- it otherwise costs nothing (GetSpellBookSkillLineInfo returns a new table per
+-- line, which IsActionKnown used to pay on every call).
+local bookRanges, bookRangeCount, bookRangesDirty = {}, 0, true
+
+local function GetSpellBookLineRanges()
+	if bookRangesDirty then
+		bookRangesDirty = false
+		bookRangeCount = 0
+		if C_SpellBook and C_SpellBook.GetNumSpellBookSkillLines then
+			local currentSpec = GetSpecialization()
+			local currentSpecID = currentSpec and GetSpecializationInfo(currentSpec) or nil
+			for i = 1, C_SpellBook.GetNumSpellBookSkillLines() do
+				local info = C_SpellBook.GetSpellBookSkillLineInfo(i)
+				if info and ((not info.specID) or info.specID == currentSpecID) then
+					bookRanges[bookRangeCount + 1] = info.itemIndexOffset
+					bookRanges[bookRangeCount + 2] = info.numSpellBookItems
+					bookRangeCount = bookRangeCount + 2
+				end
+			end
+		end
+	end
+	return bookRanges, bookRangeCount
+end
+
+do
+	local f = CreateFrame("Frame")
+	for _, e in ipairs({
+		"SPELLS_CHANGED",
+		"LEARNED_SPELL_IN_SKILL_LINE",
+		"PLAYER_SPECIALIZATION_CHANGED",
+		"ACTIVE_TALENT_GROUP_CHANGED",
+		"PLAYER_ENTERING_WORLD",
+	}) do
+		pcall(f.RegisterEvent, f, e)
+	end
+	f:SetScript("OnEvent", function()
+		bookRangesDirty = true
+	end)
+end
+
+-- Exposed for tests: force the next IsActionKnown to re-read the spellbook layout.
+function Wise:InvalidateSpellBookLineRanges()
+	bookRangesDirty = true
+end
+
 function Wise:IsActionKnown(actionType, value)
 	if actionType == "spell" then
 		local spellID = value
@@ -2455,64 +2542,54 @@ function Wise:IsActionKnown(actionType, value)
 			return UnitLevel("player") >= 20
 		end
 
-		local currentSpec = GetSpecialization()
-		local currentSpecID = currentSpec and GetSpecializationInfo(currentSpec) or nil
-
-		if C_SpellBook and C_SpellBook.GetNumSpellBookSkillLines then
-			local numSkillLines = C_SpellBook.GetNumSpellBookSkillLines()
-			for i = 1, numSkillLines do
-				local info = C_SpellBook.GetSpellBookSkillLineInfo(i)
-				if info then
-					local lineSpecID = info.specID
-					if (not lineSpecID) or (lineSpecID == currentSpecID) then
-						local offset = info.itemIndexOffset
-						local count = info.numSpellBookItems
-						for j = 1, count do
-							local index = offset + j
-							local spellType, bookSpellID =
-								C_SpellBook.GetSpellBookItemType(index, Enum.SpellBookSpellBank.Player)
-							if spellType == Enum.SpellBookItemType.Spell then
-								-- Check both direct match and override match (e.g. Maul -> Raze)
-								local overrideID = Wise:GetOverrideSpellID(bookSpellID)
-								if
-									bookSpellID == spellID
-									or overrideID == spellID
-									or (
-										storedOverride
-										and (bookSpellID == storedOverride or overrideID == storedOverride)
-									)
-								then
-									if not IsSpellPassive(bookSpellID) then
-										return true
-									end
-								end
-							end
-						end
-					end
-				end
+		-- The direct checks run BEFORE the spellbook walk. Both only ever return
+		-- true, so the order doesn't change the answer, but the walk is the costly
+		-- part (one call per book item) and the direct checks settle most known
+		-- spells. The dynamic refresh asks this for every slot on each mouseover,
+		-- target and cooldown event.
+		if IsPlayerSpell and IsPlayerSpell(spellID) then
+			return true
+		end
+		if IsSpellKnownOrOverridesKnown and IsSpellKnownOrOverridesKnown(spellID) then
+			return true
+		end
+		if IsSpellKnown and IsSpellKnown(spellID) then
+			return true
+		end
+		if storedOverride and storedOverride ~= spellID then
+			if IsPlayerSpell and IsPlayerSpell(storedOverride) then
+				return true
+			end
+			if IsSpellKnownOrOverridesKnown and IsSpellKnownOrOverridesKnown(storedOverride) then
+				return true
+			end
+			if IsSpellKnown and IsSpellKnown(storedOverride) then
+				return true
 			end
 		end
 
-		-- Check both original and override spell IDs
-		if type(spellID) == "number" then
-			if IsPlayerSpell and IsPlayerSpell(spellID) then
-				return true
-			end
-			if IsSpellKnownOrOverridesKnown and IsSpellKnownOrOverridesKnown(spellID) then
-				return true
-			end
-			if IsSpellKnown and IsSpellKnown(spellID) then
-				return true
-			end
-			if storedOverride and storedOverride ~= spellID then
-				if IsPlayerSpell and IsPlayerSpell(storedOverride) then
-					return true
-				end
-				if IsSpellKnownOrOverridesKnown and IsSpellKnownOrOverridesKnown(storedOverride) then
-					return true
-				end
-				if IsSpellKnown and IsSpellKnown(storedOverride) then
-					return true
+		-- Spellbook walk over the current spec's lines (and the general ones),
+		-- matching the spell or its override (e.g. Maul -> Raze), never a passive.
+		-- The line layout comes from GetSpellBookLineRanges (cached per spellbook
+		-- change), not a GetSpellBookSkillLineInfo table per line per call.
+		local ranges, numRanges = GetSpellBookLineRanges()
+		local bank = Enum.SpellBookSpellBank.Player
+		local spellItemType = Enum.SpellBookItemType.Spell
+		for r = 1, numRanges, 2 do
+			local offset = ranges[r]
+			for j = 1, ranges[r + 1] do
+				local spellType, bookSpellID = C_SpellBook.GetSpellBookItemType(offset + j, bank)
+				if spellType == spellItemType then
+					local overrideID = Wise:GetOverrideSpellID(bookSpellID)
+					if
+						bookSpellID == spellID
+						or overrideID == spellID
+						or (storedOverride and (bookSpellID == storedOverride or overrideID == storedOverride))
+					then
+						if not IsSpellPassive(bookSpellID) then
+							return true
+						end
+					end
 				end
 			end
 		end
@@ -2705,7 +2782,10 @@ function Wise:IsActionOnCooldown(actionType, value, actionData)
 		spellID = tonumber(spellID)
 		if spellID then
 			local overrideID = Wise:GetOverrideSpellID(spellID)
-			local info = C_Spell.GetSpellCooldown(overrideID or spellID)
+			-- Wise.ReadSpellCooldown (core/GUI.lua) shares one read per spell per
+			-- frame with the cooldown sweep; the dynamic refresh calls this per slot.
+			local read = Wise.ReadSpellCooldown or C_Spell.GetSpellCooldown
+			local info = read(overrideID or spellID)
 			if info then
 				return SpellInfoOnCooldown(info)
 			end

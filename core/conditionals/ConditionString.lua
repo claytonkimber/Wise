@@ -125,15 +125,22 @@ end
 -- `groupName` gives group-scoped custom tokens ([available], [available:<slot>])
 -- the context they need. Omitting it makes those tokens evaluate against a nil
 -- group, which reads as "not available" and greys the slot out.
-local function EvalConditionExact(str, groupName)
-	if not str or str == "" then
-		return true -- No condition = always matches
-	end
+-- Parsed form of a condition string, cached per string. The dynamic refresh
+-- re-evaluates every slot's conditions on each mouseover, target and cooldown
+-- event, and re-parsing allocated per call (gmatch closures, token strings,
+-- token tables and the concatenated secure string). The parse depends only on
+-- the string and on CUSTOM_VIS_CONDITIONALS, a fixed table (Vocabulary.lua), so
+-- the cache cannot go stale. Only the token VALUES are evaluated live.
+-- Shape: list of blocks; block = { customTokens..., secure = "[..] true; false" or nil }.
+local exactParseCache = {}
+local exactParseCount = 0
+local EXACT_PARSE_CACHE_MAX = 500 -- condition strings come from config; this only guards editor churn
 
+local function ParseConditionExact(str)
+	local blocks = {}
 	for block in str:gmatch("%[([^%]]*)%]") do
+		local parsed = {}
 		local secureTokens = {}
-		local groupMatch = true
-
 		for token in block:gmatch("[^,]+") do
 			local trimmed = token:match("^%s*(.-)%s*$")
 			local check = trimmed:lower()
@@ -149,18 +156,49 @@ local function EvalConditionExact(str, groupName)
 			local baseToken = lookupBase:match("^([^:]+)") or lookupBase
 
 			if CUSTOM_VIS_CONDITIONALS[baseToken] then
-				if not EvalCustomToken(trimmed, groupName) then
-					groupMatch = false
-					break
-				end
+				parsed[#parsed + 1] = trimmed
 			else
-				table.insert(secureTokens, trimmed)
+				secureTokens[#secureTokens + 1] = trimmed
+			end
+		end
+		if #secureTokens > 0 then
+			parsed.secure = "[" .. table.concat(secureTokens, ",") .. "] true; false"
+		end
+		blocks[#blocks + 1] = parsed
+	end
+	return blocks
+end
+
+local function EvalConditionExact(str, groupName)
+	if not str or str == "" then
+		return true -- No condition = always matches
+	end
+
+	local blocks = exactParseCache[str]
+	if not blocks then
+		if exactParseCount >= EXACT_PARSE_CACHE_MAX then
+			wipe(exactParseCache)
+			exactParseCount = 0
+		end
+		blocks = ParseConditionExact(str)
+		exactParseCache[str] = blocks
+		exactParseCount = exactParseCount + 1
+	end
+
+	-- Same evaluation as before the cache: custom tokens in order, stopping at the
+	-- first failure, then the block's native tokens through SecureCmdOptionParse.
+	for b = 1, #blocks do
+		local parsed = blocks[b]
+		local groupMatch = true
+		for i = 1, #parsed do
+			if not EvalCustomToken(parsed[i], groupName) then
+				groupMatch = false
+				break
 			end
 		end
 
-		if groupMatch and #secureTokens > 0 then
-			local secureStr = "[" .. table.concat(secureTokens, ",") .. "] true; false"
-			if SecureCmdOptionParse(secureStr) ~= "true" then
+		if groupMatch and parsed.secure then
+			if SecureCmdOptionParse(parsed.secure) ~= "true" then
 				groupMatch = false
 			end
 		end

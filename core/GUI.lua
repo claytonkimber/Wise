@@ -49,6 +49,10 @@ local storeCDCache = CooldownUtil.storeCDCache
 local applyCD = CooldownUtil.applyCD
 local applyCDFromDuration = CooldownUtil.applyCDFromDuration
 local clearCD = CooldownUtil.clearCD
+local applySpellDuration = CooldownUtil.applySpellDuration
+local DUR_COOLDOWN = CooldownUtil.DUR_COOLDOWN
+local DUR_COOLDOWN_NO_GCD = CooldownUtil.DUR_COOLDOWN_NO_GCD
+local DUR_CHARGE = CooldownUtil.DUR_CHARGE
 
 -- Client-capability flags, probed in SecretValues.lua.
 local HAS_IGNORE_GCD = Wise.HAS_IGNORE_GCD
@@ -3010,6 +3014,13 @@ function Wise:HidesSlotsOnCooldown(group)
 	return group ~= nil and group.propertyType ~= "CooldownWiser" and group.hideOnCooldown ~= false
 end
 
+-- The "?" placeholder icon (numeric 134400 or the INV_Misc_QuestionMark path) is
+-- never a real icon. The dynamic refresh checks it for every custom-macro button,
+-- so it lives at file scope instead of being a new closure per button per pass.
+local function IsPlaceholderIconTexture(ic)
+	return not ic or ic == 134400 or (type(ic) == "string" and ic:lower():find("inv_misc_questionmark", 1, true))
+end
+
 function Wise:UpdateGroupDisplay(name, instanceId, overrideOpts)
 	-- Protect against combat execution (SecureStateDriver, SetPoint, etc.)
 	if InCombatLockdown() then
@@ -5816,12 +5827,8 @@ function Wise:UpdateGroupDisplay(name, instanceId, overrideOpts)
 						-- win would keep a static interface stuck on "?" after the override bar ends.
 						-- Skip the placeholder at each rung so mIcon (resolved from the per-character
 						-- macro / live /click) takes over. Mirrors the initial icon path above.
-						-- See memory: override_bar_torch_event_127.
-						local function isPlaceholderIcon(ic)
-							return not ic
-								or ic == 134400
-								or (type(ic) == "string" and ic:lower():find("inv_misc_questionmark", 1, true))
-						end
+						-- See memory: override_bar_torch_event_127. (isPlaceholderIcon is at
+						-- file scope: defined here it was a new closure per button per refresh.)
 						-- Vehicle UI, not CanExitVehicle(): see the initial icon path.
 						local inVehicleUI = UnitHasVehicleUI and UnitHasVehicleUI("player")
 						local overrideActive = HasOverrideActionBar and HasOverrideActionBar()
@@ -5868,15 +5875,15 @@ function Wise:UpdateGroupDisplay(name, instanceId, overrideOpts)
 
 						local displayIcon
 						if specialBarActive and isSpecialSlot then
-							if not isPlaceholderIcon(mIcon) then
+							if not IsPlaceholderIconTexture(mIcon) then
 								displayIcon = mIcon
 							else
 								displayIcon = nil
 							end
 						else
-							if not isPlaceholderIcon(meta.actionData.icon) then
+							if not IsPlaceholderIconTexture(meta.actionData.icon) then
 								displayIcon = meta.actionData.icon
-							elseif not isPlaceholderIcon(mIcon) then
+							elseif not IsPlaceholderIconTexture(mIcon) then
 								displayIcon = mIcon
 							else
 								displayIcon = nil
@@ -7088,6 +7095,60 @@ local function applyLegacyCD(cdFrame, start, duration, reverse)
 	end
 end
 
+-- Per-frame cache of a spell's cooldown and charge info. Each read returns a new
+-- table, and one frame used to read the same spell many times over: several
+-- buttons and every visual clone can show one spell, the legacy path read the
+-- GCD (61304) once per button, and the dynamic refresh re-runs this sweep for its
+-- buttons on the same events. A read is reused while GetTime() (fixed for a
+-- frame) and cdReadGen both match. cdReadGen is bumped by every event that can
+-- change a cooldown, so a read taken earlier in a frame never outlives one.
+-- The cached tables are only read, never stored or changed; a secret field is
+-- exactly as secret as it was. Entries are overwritten in place, bounded by the
+-- number of distinct spells shown.
+local cdReadGen = 0
+local cdReadStamp, cdReadGenAt, cdReadInfo = {}, {}, {}
+local chReadStamp, chReadGenAt, chReadInfo = {}, {}, {}
+
+local function ReadSpellCooldown(spellID)
+	local now = GetTime()
+	if cdReadStamp[spellID] ~= now or cdReadGenAt[spellID] ~= cdReadGen then
+		cdReadStamp[spellID] = now
+		cdReadGenAt[spellID] = cdReadGen
+		cdReadInfo[spellID] = C_Spell.GetSpellCooldown(spellID) or false
+	end
+	return cdReadInfo[spellID] or nil
+end
+
+local function ReadSpellCharges(spellID)
+	local now = GetTime()
+	if chReadStamp[spellID] ~= now or chReadGenAt[spellID] ~= cdReadGen then
+		chReadStamp[spellID] = now
+		chReadGenAt[spellID] = cdReadGen
+		chReadInfo[spellID] = C_Spell.GetSpellCharges(spellID) or false
+	end
+	return chReadInfo[spellID] or nil
+end
+Wise.ReadSpellCooldown = ReadSpellCooldown
+
+do
+	local f = CreateFrame("Frame")
+	f._wiseProfileName = "CooldownReadGen"
+	for _, e in ipairs({
+		"SPELL_UPDATE_COOLDOWN",
+		"SPELL_UPDATE_CHARGES",
+		"ACTIONBAR_UPDATE_COOLDOWN",
+		"BAG_UPDATE_COOLDOWN",
+		"SPELLS_CHANGED",
+		"PLAYER_ENTERING_WORLD",
+	}) do
+		pcall(f.RegisterEvent, f, e)
+	end
+	pcall(f.RegisterUnitEvent, f, "UNIT_SPELLCAST_SUCCEEDED", "player")
+	f:SetScript("OnEvent", function()
+		cdReadGen = cdReadGen + 1
+	end)
+end
+
 -- Player buff on the button's spell, by ID then by name. nil when absent.
 local function findPlayerAura(scanSpellID)
 	local aura = C_UnitAuras.GetPlayerAuraBySpellID(scanSpellID)
@@ -7128,7 +7189,7 @@ function Wise:UpdateButtonCooldown(btn)
 	local actionType = (meta and meta.actionType) or btn.actionType
 	local actionValue = (meta and meta.actionValue) or btn.actionValue
 
-	local _, _, _, _, _, _, _, _, _, _, _, showBuffs, _, showGCD, _, _, _, _, showDebuffs, _, _, _, cooldownSwipeReverse, buffSwipeReverse, debuffSwipeReverse =
+	local _, _, _, _, _, _, _, _, _, _, _, showBuffs, _, showGCD, _, _, _, _, showDebuffs, showBuffStacks, _, _, cooldownSwipeReverse, buffSwipeReverse, debuffSwipeReverse =
 		Wise:GetGroupDisplaySettings(btn.groupName)
 
 	-- GetActionCooldown (and C_Item.GetItemCooldown) return "secret numbers" in
@@ -7176,7 +7237,7 @@ function Wise:UpdateButtonCooldown(btn)
 
 	if spellID and C_Spell.GetSpellCooldownDuration then
 		-- Detect GCD via isOnGCD field (secret-safe, no numeric comparison)
-		local cdInfo = C_Spell.GetSpellCooldown(spellID)
+		local cdInfo = ReadSpellCooldown(spellID)
 		if cdInfo and cdInfo.isOnGCD == true then
 			isOnGCD = true
 		end
@@ -7203,13 +7264,15 @@ function Wise:UpdateButtonCooldown(btn)
 		end
 
 		-- Charge spells use charge duration (tracks recharge, ignores GCD)
-		local chargeInfo = C_Spell.GetSpellCharges(spellID)
+		local chargeInfo = ReadSpellCharges(spellID)
 		local isChargeSpell = chargeInfo ~= nil
 		if isChargeSpell then
 			-- The swipe tracks the recharge, so its flag is the one that counts.
 			cdActiveFlag = SafeReadFlag(chargeInfo, "isActive")
 		end
 
+		-- Which DurationObject drives the swipe; nil = clear it.
+		local durKind
 		if isChargeSpell and C_Spell.GetSpellChargeDuration then
 			-- Override start/duration with the recharge timer. These numbers feed two
 			-- things: the swipe-repaint cache in applyCDFromDuration (so we skip
@@ -7229,12 +7292,7 @@ function Wise:UpdateButtonCooldown(btn)
 				end
 			end
 
-			local chargeDurObj = C_Spell.GetSpellChargeDuration(spellID)
-			if chargeDurObj then
-				applyCDFromDuration(btn.cooldown, chargeDurObj, start, duration, cooldownSwipeReverse)
-			else
-				clearCD(btn.cooldown)
-			end
+			durKind = DUR_CHARGE
 		else
 			-- Normal spell. When the user doesn't want the GCD shown, ask Blizzard
 			-- for the GCD-excluded duration directly (12.0.5+ `ignoreGCD` arg). A
@@ -7242,23 +7300,21 @@ function Wise:UpdateButtonCooldown(btn)
 			-- (same as clearing), but a real cooldown underneath the GCD is preserved
 			-- instead of being wiped — which the old isOnGCD+clearCD branch got wrong.
 			if HAS_IGNORE_GCD and not showGCD then
-				local durObj = C_Spell.GetSpellCooldownDuration(spellID, true)
-				if durObj then
-					applyCDFromDuration(btn.cooldown, durObj, start, duration, cooldownSwipeReverse)
-				else
-					clearCD(btn.cooldown)
-				end
+				durKind = DUR_COOLDOWN_NO_GCD
 			elseif isOnGCD and not showGCD then
 				-- Pre-12.0.5 fallback: can't isolate the GCD, so hide the whole sweep.
-				clearCD(btn.cooldown)
+				durKind = nil
 			else
-				local durObj = C_Spell.GetSpellCooldownDuration(spellID)
-				if durObj then
-					applyCDFromDuration(btn.cooldown, durObj, start, duration, cooldownSwipeReverse)
-				else
-					clearCD(btn.cooldown)
-				end
+				durKind = DUR_COOLDOWN
 			end
+		end
+
+		-- applySpellDuration fetches the DurationObject only when the swipe needs
+		-- repainting (see core/cooldown/SwipeCache.lua); a nil object clears it.
+		if durKind then
+			applySpellDuration(btn.cooldown, durKind, spellID, start, duration, cooldownSwipeReverse)
+		else
+			clearCD(btn.cooldown)
 		end
 
 		-- Mirror the same logic onto the visual clone (charge recharge timer,
@@ -7271,30 +7327,10 @@ function Wise:UpdateButtonCooldown(btn)
 					visualClone.cooldown:SetSwipeColor(0, 0, 0, 0.8)
 				end
 			end
-
-			if isChargeSpell and C_Spell.GetSpellChargeDuration then
-				local chargeDurObj = C_Spell.GetSpellChargeDuration(spellID)
-				if chargeDurObj then
-					applyCDFromDuration(visualClone.cooldown, chargeDurObj, start, duration, cooldownSwipeReverse)
-				else
-					clearCD(visualClone.cooldown)
-				end
-			elseif HAS_IGNORE_GCD and not showGCD then
-				local durObj = C_Spell.GetSpellCooldownDuration(spellID, true)
-				if durObj then
-					applyCDFromDuration(visualClone.cooldown, durObj, start, duration, cooldownSwipeReverse)
-				else
-					clearCD(visualClone.cooldown)
-				end
-			elseif isOnGCD and not showGCD then
-				clearCD(visualClone.cooldown)
+			if durKind then
+				applySpellDuration(visualClone.cooldown, durKind, spellID, start, duration, cooldownSwipeReverse)
 			else
-				local durObj = C_Spell.GetSpellCooldownDuration(spellID)
-				if durObj then
-					applyCDFromDuration(visualClone.cooldown, durObj, start, duration, cooldownSwipeReverse)
-				else
-					clearCD(visualClone.cooldown)
-				end
+				clearCD(visualClone.cooldown)
 			end
 			visualClone.cooldown:Show()
 		end
@@ -7364,7 +7400,8 @@ function Wise:UpdateButtonCooldown(btn)
 			if GetSpellCooldown then
 				_, gcdDuration = GetSpellCooldown(61304)
 			elseif C_Spell.GetSpellCooldown then
-				local info = C_Spell.GetSpellCooldown(61304)
+				-- Shared per-frame read: this used to fetch a new table per button.
+				local info = ReadSpellCooldown(61304)
 				if info then
 					gcdDuration = info.duration or 0
 				end
@@ -7445,8 +7482,10 @@ function Wise:UpdateButtonCooldown(btn)
 		end
 	end
 
-	-- Pick up stack count even when buff swipe overlay is off
-	if buffStacks == 0 and scanSpellID then
+	-- Pick up stack count even when buff swipe overlay is off. Only when the
+	-- stack text is on: Text_UpdateBuffStack hides it otherwise, and the lookup
+	-- returns a new aura table for any matching buff on every sweep.
+	if buffStacks == 0 and scanSpellID and showBuffStacks then
 		local aura = playerAura
 		if not playerAuraLooked then
 			aura = findPlayerAura(scanSpellID)
