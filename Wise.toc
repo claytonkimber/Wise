@@ -150,6 +150,7 @@ wiser\MenuBar.lua
 wiser\vdc\Core.lua
 wiser\vdc\Pricing.lua
 wiser\vdc\Scan.lua
+wiser\vdc\Baganator.lua
 wiser\vdc\Actions.lua
 wiser\vdc\Slots.lua
 wiser\vdc\Options.lua

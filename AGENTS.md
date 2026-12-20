@@ -1387,6 +1387,19 @@ auction-house data addon is present.
   never propose destroying gear the player has assigned to an equipment set.
 - Each slot is a secure button written **out of combat only**, and the queue
   refreshes on coalesced events rather than a ticker (Rule 12).
+- **Baganator `de-worthy` search word (`wiser/vdc/Baganator.lua`, 2026-12-19,
+  stub-tested only).** Syndicator's `#keyword` table is a file-local, so no
+  outside addon can add a `#disenchant` keyword; patching Syndicator was
+  rejected because CurseForge updates erase it. The route that works is
+  `Baganator.API.RegisterItemSetSource`: Syndicator appends each set NAME to the
+  item's plain-text search words, so tagged items match `de-worthy`. Side
+  effects are minimised on purpose: no `iconTexture` (no set corner icon) and no
+  `getAllSetNames` (no section inside the Equipment Sets category). Unavoidable:
+  tagged items match `#set`/`#equipment set`. Publish happens inside `ScanBags`
+  BEFORE `Truncate`, otherwise the bag category is capped at the slot's
+  `maxItems`. After a change, `RequestItemButtonsRefresh()` with its DEFAULT
+  reasons is required: the `Searches` reason is what clears Baganator's
+  per-item cache holding Syndicator's computed search words.
 
 ## Performance
 - **In-game profiler:** `/wise cpu start`, play/idle ~30s, then `/wise cpu` reports a time-boxed CPU delta for Wise-owned frames (split into "in frames" vs "elsewhere"). Requires the `scriptProfile` CVar (the command enables it + prompts a reload on first use). This is the source of truth for idle cost — addon-CPU displays misattribute `UIParent`/child time to whichever addon parents those frames.
